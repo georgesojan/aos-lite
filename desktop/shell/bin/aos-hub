@@ -1,0 +1,43 @@
+#!/bin/bash
+
+# omarchy:summary=Open AOS Hub (live system health, quick tools, app hub, and Omni Recover Pro)
+# omarchy:args=[overview|tools|apps|recover]
+# omarchy:examples=aos-hub | aos-hub tools | aos-hub apps | aos-hub recover
+
+# Dedicated short-lived Quickshell window with its own Wayland AppId
+# (org.aoslite.hub): uses zero background RAM when closed and keeps its
+# own icon and window identity in Labwc / Exposé.
+
+set -euo pipefail
+
+tab="${1:-overview}"
+case "$tab" in
+  overview|tools|apps|recover) ;;
+  -h|--help)
+    echo "Usage: aos-hub [overview|tools|apps|recover]" >&2
+    exit 0
+    ;;
+  *)
+    echo "Usage: aos-hub [overview|tools|apps|recover]" >&2
+    exit 2
+    ;;
+esac
+
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+runtime="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+config="$OMARCHY_PATH/shell/hub.qml"
+
+# If AOS Hub is already running, focus it and switch to the requested tab.
+if [[ $(timeout -k 1 1 qs ipc -n -p "$config" call -- hub ping 2>/dev/null || true) == ok ]]; then
+  timeout -k 1 2 qs ipc -n -p "$config" call -- hub focus "$tab" >/dev/null 2>&1 || true
+  OMARCHY_SHELL_IPC_TIMEOUT=1s omarchy-shell shell focusWindow '^org\.aoslite\.hub$' >/dev/null 2>&1 || true
+  exit 0
+fi
+
+# Match omarchy-launch-shell's low-RAM jemalloc & Qt settings for 2 GB tablets.
+export MALLOC_CONF="${MALLOC_CONF:-narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0}"
+unset QT_QPA_PLATFORMTHEME
+export AOS_HUB_INITIAL_TAB="$tab"
+export QS_NO_RELOAD_POPUP=1
+
+exec setsid -f quickshell -n --no-detailed-logs -p "$config" >"$runtime/aos-hub.log" 2>&1

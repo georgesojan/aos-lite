@@ -1,0 +1,53 @@
+#!/bin/bash
+
+# omarchy:summary=Send a low-battery warning notification
+# omarchy:group=power
+# omarchy:args=[percentage]
+
+set -euo pipefail
+
+level=${1:-}
+if [[ -z $level ]]; then
+  for supply in /sys/class/power_supply/*; do
+    [[ -r $supply/type && $(<"$supply/type") == Battery && -r $supply/capacity ]] || continue
+    level=$(<"$supply/capacity")
+    break
+  done
+fi
+
+[[ $level =~ ^[0-9]+$ ]] || {
+  echo "Usage: omarchy-battery-low [percentage]" >&2
+  exit 2
+}
+
+if ((level <= 5)); then
+  urgency=critical
+  glyph="󰂃"
+  headline="Battery critically low (${level}%)"
+  body="Plug in soon — AOS Lite suspends at 2% to protect your session."
+else
+  urgency=normal
+  glyph="󰁺"
+  headline="Battery low (${level}%)"
+  body="Connect a charger soon (suspends automatically at 2%)."
+fi
+
+state_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-battery-low.id"
+replace_args=()
+if [[ -r $state_file ]]; then
+  prev_id=$(tr -dc '0-9' <"$state_file" || true)
+  [[ -n $prev_id ]] && replace_args=(-r "$prev_id")
+fi
+
+if command -v omarchy-notification-send >/dev/null 2>&1; then
+  new_id=$(omarchy-notification-send -p "${replace_args[@]}" \
+    --app-name "Battery" -g "$glyph" -u "$urgency" \
+    "$headline" "$body" 2>/dev/null || true)
+  if [[ $new_id =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$new_id" >"$state_file" 2>/dev/null || true
+  fi
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send -a "Battery" -u "$urgency" "$headline" "$body"
+else
+  printf '%s: %s\n' "$headline" "$body" >&2
+fi

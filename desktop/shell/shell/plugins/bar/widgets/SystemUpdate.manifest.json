@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "omarchy.system-update",
+  "name": "AOS Lite update",
+  "version": "1.0.0",
+  "author": "AOS Lite",
+  "description": "Indicates available AOS Lite updates",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "SystemUpdate.qml"
+  },
+  "barWidget": {
+    "displayName": "AOS Lite update",
+    "description": "Indicates available AOS Lite updates",
+    "category": "System",
+    "allowMultiple": false
+  }
+}

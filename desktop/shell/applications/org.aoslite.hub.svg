@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>AOS Hub</title>
+  <desc>A rounded hexagonal hub tile in AOS Lite blue with four connected corner nodes around a bright central core and a hard shadow.</desc>
+  <defs>
+    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#5a7fd0"/>
+    </linearGradient>
+  </defs>
+  <rect x="76" y="86" width="360" height="360" rx="88" fill="#1a1b26"/>
+  <rect x="76" y="76" width="360" height="360" rx="88" fill="url(#main)" stroke="#24283b" stroke-width="3"/>
+  <path d="M178 178 L256 256 L334 178 M178 334 L256 256 L334 334" fill="none" stroke="#e6e9f5" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="178" cy="178" r="30" fill="#e6e9f5"/>
+  <circle cx="334" cy="178" r="30" fill="#e6e9f5"/>
+  <circle cx="178" cy="334" r="30" fill="#e6e9f5"/>
+  <circle cx="334" cy="334" r="30" fill="#e6e9f5"/>
+  <circle cx="256" cy="256" r="48" fill="#e6e9f5"/>
+  <circle cx="256" cy="256" r="22" fill="#5a7fd0"/>
+</svg>

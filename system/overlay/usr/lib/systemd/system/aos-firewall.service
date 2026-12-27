@@ -1,0 +1,17 @@
+[Unit]
+Description=AOS Lite inbound firewall (default-deny; USB-only SSH)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target orchard-ssh.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/omarchy-a/apply-firewall apply
+ExecReload=/usr/lib/omarchy-a/apply-firewall apply
+ExecStop=/usr/lib/omarchy-a/apply-firewall flush
+
+[Install]
+WantedBy=multi-user.target
+Alias=omarchy-firewall.service

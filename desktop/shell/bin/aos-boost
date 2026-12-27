@@ -1,0 +1,95 @@
+#!/bin/bash
+
+# omarchy:summary=Clean stale caches, compact logs, and trim flash storage to keep AOS Lite fast
+# omarchy:group=system
+# omarchy:args=[--dry-run] [--trim]
+
+set -euo pipefail
+
+dry_run=0
+run_trim=0
+while (($# > 0)); do
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    --trim) run_trim=1 ;;
+    -h|--help)
+      echo "Usage: aos-boost [--dry-run] [--trim]" >&2
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+free_kb() {
+  df -Pk / 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+before_kb=$(free_kb || echo 0)
+echo "AOS Lite Clean & Optimize"
+echo "-------------------------"
+
+# 1. Remove stale thumbnail cache files older than 14 days (never touches user documents).
+thumb_dir="${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails"
+if [[ -d $thumb_dir ]]; then
+  if ((dry_run)); then
+    count=$(find "$thumb_dir" -type f -mtime +14 2>/dev/null | wc -l | tr -d ' ')
+    echo "[dry-run] Would remove $count stale thumbnail(s) in $thumb_dir"
+  else
+    find "$thumb_dir" -type f -mtime +14 -delete 2>/dev/null || true
+    echo "[ok] Cleaned thumbnails older than 14 days"
+  fi
+fi
+
+# 2. Keep only the latest cached package version in pacman's cache (safe for rollbacks).
+if command -v paccache >/dev/null 2>&1; then
+  if ((dry_run)); then
+    echo "[dry-run] Would prune old pacman packages (paccache -rk1)"
+  elif ((EUID == 0)); then
+    paccache -rk1 >/dev/null 2>&1 || true
+    echo "[ok] Pruned old pacman package cache (kept latest 1 version)"
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo paccache -rk1 >/dev/null 2>&1 || true
+    echo "[ok] Pruned old pacman package cache (kept latest 1 version)"
+  fi
+fi
+
+# 3. Vacuum systemd journal logs older than 3 days (keeps recent troubleshooting logs).
+if command -v journalctl >/dev/null 2>&1; then
+  if ((dry_run)); then
+    echo "[dry-run] Would vacuum systemd journal to 3 days"
+  elif ((EUID == 0)); then
+    journalctl --vacuum-time=3d >/dev/null 2>&1 || true
+    echo "[ok] Vacuumed journal logs (>3 days)"
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo journalctl --vacuum-time=3d >/dev/null 2>&1 || true
+    echo "[ok] Vacuumed journal logs (>3 days)"
+  fi
+fi
+
+# 4. Optional on-demand flash TRIM (weekly fstrim.timer also runs automatically).
+if ((run_trim)) && command -v fstrim >/dev/null 2>&1; then
+  if ((dry_run)); then
+    echo "[dry-run] Would run fstrim -v /"
+  elif ((EUID == 0)); then
+    fstrim -v / 2>/dev/null || true
+  elif [[ -t 0 ]] && command -v sudo >/dev/null 2>&1; then
+    sudo fstrim -v / 2>/dev/null || true
+  fi
+fi
+
+after_kb=$(free_kb || echo 0)
+reclaimed_mb=$(( (after_kb - before_kb) / 1024 ))
+if ((reclaimed_mb > 0)); then
+  echo "Reclaimed: ~${reclaimed_mb} MiB"
+else
+  echo "System storage is already clean."
+fi
+
+if command -v aos-health >/dev/null 2>&1; then
+  echo
+  aos-health
+fi

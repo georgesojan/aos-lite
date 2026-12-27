@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Cross-platform local Wi-Fi/USB file drop with QR code and session token
+# omarchy:group=share
+# omarchy:args=[directory_or_file] [--port <port>] [--bind <ip>] [--no-firewall] [--no-qr]
+
+"""AOS Drop: instant cross-platform file sharing over local Wi-Fi or USB.
+
+Works with any browser on Windows, Android, Linux, macOS, or iOS without
+ecosystem lock-in or extra apps. Streams uploads and downloads in 64 KiB chunks
+so low-RAM devices (512 MiB-1 GiB) transfer large files without memory spikes,
+guards every route with a per-session random token, prints a scannable QR code
+via omarchy-network-qr, and cleanly closes its temporary firewall port on exit.
+"""
+
+import argparse
+import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+
+CHUNK_SIZE = 65536
+MAX_FILENAME_LEN = 180
+DEFAULT_MAX_UPLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB cap per upload
+MIN_FREE_DISK_BYTES = 32 * 1024 * 1024  # keep 32 MiB free headroom
+AUTH_FAIL_LIMIT = 10
+AUTH_FAIL_WINDOW_SEC = 60.0
+
+
+def sanitize_filename(raw_name):
+    name = os.path.basename(urllib.parse.unquote(str(raw_name or "")))
+    name = re.sub(r"[\x00-\x1f\x7f/\\]+", "_", name).strip().lstrip(".")
+    if not name or name in (".", ".."):
+        name = "upload.bin"
+    if len(name) > MAX_FILENAME_LEN:
+        stem, dot, ext = name.rpartition(".")
+        if dot and len(ext) <= 16:
+            name = stem[: MAX_FILENAME_LEN - len(ext) - 1] + "." + ext
+        else:
+            name = name[:MAX_FILENAME_LEN]
+    return name
+
+
+def unique_target_path(directory, filename):
+    base = Path(directory) / sanitize_filename(filename)
+    if not base.exists():
+        return base
+    stem = base.stem
+    suffix = base.suffix
+    for idx in range(1, 10000):
+        candidate = Path(directory) / f"{stem} ({idx}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return Path(directory) / f"{stem}-{secrets.token_hex(3)}{suffix}"
+
+
+def detect_local_ip():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("1.1.1.1", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "172.16.42.1"
+
+
+def render_unicode_qr(url):
+    qr_bin = Path(__file__).resolve().parent / "omarchy-network-qr"
+    if not qr_bin.is_file():
+        return ""
+    proc = subprocess.run(
+        [sys.executable, str(qr_bin), "--payload", url],
+        capture_output=True, text=True, check=False, timeout=10,
+    )
+    if proc.returncode != 0:
+        return ""
+    rows = [line for line in proc.stdout.splitlines() if line and set(line) <= {"0", "1"}]
+    if not rows:
+        return ""
+    # Trim 2 layers of quiet zone for compact terminal rendering while keeping a 2-module margin.
+    if len(rows) > 8:
+        rows = [r[2:-2] for r in rows[2:-2]]
+    out = []
+    for y in range(0, len(rows), 2):
+        top = rows[y]
+        bot = rows[y + 1] if y + 1 < len(rows) else "0" * len(top)
+        line = []
+        for a, b in zip(top, bot):
+            # Inverted colors for dark terminals (white quiet zone = bright blocks).
+            if a == "0" and b == "0":
+                line.append("\u2588")
+            elif a == "0" and b == "1":
+                line.append("\u2580")
+            elif a == "1" and b == "0":
+                line.append("\u2584")
+            else:
+                line.append(" ")
+        out.append("".join(line))
+    return "\n".join(out)
+
+
+def human_size(num):
+    val = float(num)
+    for unit in ("B", "KB", "MB", "GB"):
+        if val < 1024 or unit == "GB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024
+    return f"{num} B"
+
+
+def build_page(token, share_label, allow_upload=True):
+    safe_label = html.escape(share_label)
+    safe_token = html.escape(token)
+    upload_card = """  <div class="card">
+    <div id="drop" class="drop">
+      <p style="margin:0 0 12px;font-weight:600;">Drop files here or tap to send to AOS Lite</p>
+      <input id="picker" type="file" multiple style="display:none" />
+      <button type="button" class="btn" onclick="document.getElementById('picker').click()">Choose Files</button>
+    </div>
+    <div id="status" class="status"></div>
+  </div>""" if allow_upload else ""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AOS Drop — Local File Transfer</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #13141c; color: #c0caf5; min-height: 100vh; padding: 20px; }}
+  .wrap {{ max-width: 680px; margin: 0 auto; }}
+  .card {{ background: #1a1b26; border: 1px solid #3b4261; border-radius: 14px; padding: 18px; margin-bottom: 16px; }}
+  h1 {{ margin: 0 0 4px; font-size: 20px; color: #9ece6a; }}
+  .sub {{ color: #a9b1d6; font-size: 13px; margin: 0; }}
+  .drop {{ border: 2px dashed #7aa2f7; border-radius: 12px; padding: 28px 16px; text-align: center; cursor: pointer; background: rgba(122,162,247,0.08); transition: background .15s; }}
+  .drop.over {{ background: rgba(122,162,247,0.22); }}
+  .btn {{ display: inline-block; background: #7aa2f7; color: #13141c; border: 0; border-radius: 8px; padding: 10px 16px; font-weight: 700; font-size: 14px; cursor: pointer; text-decoration: none; }}
+  .status {{ font-size: 13px; color: #9ece6a; margin-top: 10px; min-height: 18px; }}
+  .file {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid rgba(169,177,214,0.14); }}
+  .file:first-child {{ border-top: 0; }}
+  .fname {{ font-weight: 600; word-break: break-word; }}
+  .fmeta {{ font-size: 12px; color: #787c99; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>AOS Drop</h1>
+    <p class="sub">Direct local transfer with AOS Lite · {"Folder" if allow_upload else "File"}: <code>{safe_label}</code></p>
+  </div>
+{upload_card}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong>Shared Files</strong>
+      <button type="button" class="btn" style="padding:6px 12px;font-size:12px;" onclick="refresh()">Refresh</button>
+    </div>
+    <div id="files">Loading…</div>
+  </div>
+</div>
+<script>
+const TOKEN = "{safe_token}";
+async function refresh() {{
+  const res = await fetch('/api/files?token=' + encodeURIComponent(TOKEN));
+  const data = await res.json();
+  const box = document.getElementById('files');
+  if (!data.files.length) {{
+    box.innerHTML = '<div class="fmeta">No files yet. Upload a file above to send it to your device.</div>';
+    return;
+  }}
+  box.innerHTML = '';
+  for (const f of data.files) {{
+    const row = document.createElement('div');
+    row.className = 'file';
+    const left = document.createElement('div');
+    const nm = document.createElement('div'); nm.className = 'fname'; nm.textContent = f.name;
+    const mt = document.createElement('div'); mt.className = 'fmeta'; mt.textContent = f.size_human;
+    left.appendChild(nm); left.appendChild(mt);
+    const a = document.createElement('a');
+    a.className = 'btn'; a.style.padding = '7px 12px'; a.style.fontSize = '12px';
+    a.href = '/download/' + encodeURIComponent(f.name) + '?token=' + encodeURIComponent(TOKEN);
+    a.textContent = 'Download';
+    row.appendChild(left); row.appendChild(a);
+    box.appendChild(row);
+  }}
+}}
+async function uploadFiles(list) {{
+  const status = document.getElementById('status');
+  for (const file of list) {{
+    status.textContent = 'Sending ' + file.name + '…';
+    const res = await fetch('/upload?token=' + encodeURIComponent(TOKEN), {{
+      method: 'POST',
+      headers: {{ 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }},
+      body: file
+    }});
+    if (!res.ok) {{ status.textContent = 'Failed: ' + file.name; return; }}
+  }}
+  status.textContent = 'Sent ' + list.length + ' file(s) to AOS Lite.';
+  refresh();
+}}
+const drop = document.getElementById('drop');
+const picker = document.getElementById('picker');
+if (drop) {{
+  drop.addEventListener('dragover', e => {{ e.preventDefault(); drop.classList.add('over'); }});
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', e => {{ e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); }});
+}}
+if (picker) {{
+  picker.addEventListener('change', e => {{ if (e.target.files.length) uploadFiles(e.target.files); e.target.value = ''; }});
+}}
+refresh();
+</script>
+</body>
+</html>
+"""
+
+
+def make_handler(share_dir, single_file, token, allow_upload, max_upload_bytes=DEFAULT_MAX_UPLOAD_BYTES):
+    resolved_dir = Path(share_dir).resolve()
+    auth_lock = threading.Lock()
+    auth_failures = {}
+
+    class DropHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            sys.stderr.write(f"[aos-drop] {self.address_string()} - {fmt % args}\n")
+
+        def _send_security_headers(self, is_html=False):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            if is_html:
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+                )
+
+        def _check_auth(self, parsed):
+            ip = self.client_address[0] if self.client_address else "unknown"
+            now = time.monotonic()
+            with auth_lock:
+                recent = [t for t in auth_failures.get(ip, ()) if now - t < AUTH_FAIL_WINDOW_SEC]
+                if len(recent) >= AUTH_FAIL_LIMIT:
+                    auth_failures[ip] = recent
+                    self.send_error(429, "Too many invalid token attempts")
+                    return False
+            qs = urllib.parse.parse_qs(parsed.query)
+            candidate = self.headers.get("X-AOS-Token") or (qs.get("token") or [""])[0]
+            if bool(candidate) and secrets.compare_digest(candidate, token):
+                return True
+            with auth_lock:
+                recent = [t for t in auth_failures.get(ip, ()) if now - t < AUTH_FAIL_WINDOW_SEC]
+                recent.append(now)
+                auth_failures[ip] = recent
+            self.send_error(403, "Invalid or missing session token")
+            return False
+
+        def _send_json(self, code, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _listed_files(self):
+            if single_file is not None:
+                p = Path(single_file)
+                return [p] if p.is_file() else []
+            return sorted(
+                (p for p in resolved_dir.iterdir() if p.is_file() and not p.name.startswith(".")),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if not self._check_auth(parsed):
+                return
+
+            if parsed.path in ("/", ""):
+                label = single_file.name if single_file else str(resolved_dir)
+                body = build_page(token, label, allow_upload=allow_upload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers(is_html=True)
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/files":
+                items = []
+                for p in self._listed_files():
+                    st = p.stat()
+                    items.append({"name": p.name, "size": st.st_size, "size_human": human_size(st.st_size)})
+                self._send_json(200, {"files": items, "allow_upload": allow_upload})
+                return
+
+            if parsed.path.startswith("/download/"):
+                rel = sanitize_filename(parsed.path[len("/download/"):])
+                target = (resolved_dir / rel).resolve()
+                if single_file is not None and target != Path(single_file).resolve():
+                    self.send_error(404, "Not found")
+                    return
+                if target.parent != resolved_dir or not target.is_file():
+                    self.send_error(404, "File not found")
+                    return
+                mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                size = target.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
+                safe_disp = re.sub(r'["\r\n\\]+', "_", target.name)
+                self.send_header("Content-Disposition", f'attachment; filename="{safe_disp}"')
+                self.end_headers()
+                with target.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                return
+
+            self.send_error(404, "Not found")
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if not self._check_auth(parsed):
+                return
+            if parsed.path != "/upload" or not allow_upload:
+                self.send_error(404, "Uploads unavailable")
+                return
+            try:
+                remaining = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400, "Invalid Content-Length")
+                return
+            if remaining < 0:
+                self.send_error(400, "Invalid Content-Length")
+                return
+            if remaining > max_upload_bytes:
+                self.send_error(413, f"File exceeds {human_size(max_upload_bytes)} upload limit")
+                return
+            try:
+                free_bytes = shutil.disk_usage(resolved_dir).free
+                if free_bytes - remaining < MIN_FREE_DISK_BYTES:
+                    self.send_error(507, "Insufficient free storage for upload")
+                    return
+            except OSError:
+                pass
+            raw_name = self.headers.get("X-Filename") or "upload.bin"
+            dest = unique_target_path(resolved_dir, raw_name)
+            written = 0
+            try:
+                with dest.open("wb") as fh:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > max_upload_bytes:
+                            raise OSError("Upload size limit exceeded")
+                        fh.write(chunk)
+                        remaining -= len(chunk)
+            except OSError as exc:
+                dest.unlink(missing_ok=True)
+                self.send_error(500, f"Write failed: {exc}")
+                return
+            self._send_json(201, {"saved": dest.name, "bytes": written})
+
+    return DropHandler
+
+
+def create_server(share_dir, single_file=None, bind="0.0.0.0", port=8765, token=None, allow_upload=True, max_upload_bytes=DEFAULT_MAX_UPLOAD_BYTES):
+    token = token or secrets.token_urlsafe(16)
+    Path(share_dir).mkdir(parents=True, exist_ok=True)
+    handler = make_handler(share_dir, single_file, token, allow_upload, max_upload_bytes=max_upload_bytes)
+    server = ThreadingHTTPServer((bind, port), handler)
+    server.daemon_threads = True
+    return server, token
+
+
+def manage_firewall(action, port):
+    fw = shutil.which("aos-firewall") or shutil.which("omarchy-firewall")
+    if not fw:
+        return False
+    res = subprocess.run([fw, "temp-port", action, str(port)], check=False)
+    return res.returncode == 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="AOS Drop — cross-platform local Wi-Fi/USB file transfer")
+    parser.add_argument("path", nargs="?", default="", help="Folder or file to share (default: ~/Downloads/AOS-Drop)")
+    parser.add_argument("--port", type=int, default=8765, help="TCP port to listen on (default: 8765)")
+    parser.add_argument("--bind", default="0.0.0.0", help="Address to bind (default: 0.0.0.0)")
+    parser.add_argument("--max-mb", type=int, default=512, help="Maximum upload size in MiB (default: 512)")
+    parser.add_argument("--no-firewall", action="store_true", help="Do not open/close temporary firewall port")
+    parser.add_argument("--no-qr", action="store_true", help="Do not print terminal QR code")
+    args = parser.parse_args(argv)
+
+    if args.path:
+        target = Path(args.path).expanduser().resolve()
+        if target.is_file():
+            share_dir, single_file, allow_upload = target.parent, target, False
+        else:
+            share_dir, single_file, allow_upload = target, None, True
+    else:
+        share_dir = Path.home() / "Downloads" / "AOS-Drop"
+        single_file, allow_upload = None, True
+
+    max_bytes = max(1, args.max_mb) * 1024 * 1024
+    server, token = create_server(
+        share_dir,
+        single_file=single_file,
+        bind=args.bind,
+        port=args.port,
+        allow_upload=allow_upload,
+        max_upload_bytes=max_bytes,
+    )
+    actual_port = server.server_address[1]
+    host_ip = detect_local_ip() if args.bind in ("0.0.0.0", "") else args.bind
+    url = f"http://{host_ip}:{actual_port}/?token={token}"
+
+    fw_opened = False
+    if not args.no_firewall and 1024 <= actual_port <= 65535:
+        fw_opened = manage_firewall("open", actual_port)
+
+    def _stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _stop)
+
+    print("AOS Drop — Cross-Platform Local File Transfer")
+    print(f"Folder : {single_file or share_dir}")
+    print(f"URL    : {url}")
+    if not args.no_qr:
+        qr = render_unicode_qr(url)
+        if qr:
+            print()
+            print(qr)
+    print("\nScan from Windows, Android, Linux, macOS, or iOS. Press Ctrl+C to stop.")
+    sys.stdout.flush()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping AOS Drop…")
+    finally:
+        server.server_close()
+        if fw_opened:
+            manage_firewall("close", actual_port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

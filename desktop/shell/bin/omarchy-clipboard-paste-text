@@ -1,0 +1,53 @@
+#!/bin/bash
+
+# omarchy:summary=Copy or paste a text entry from clipboard history on Wayland (Labwc)
+# omarchy:hidden=true
+
+# Labwc port: reads the selected entry from clipboard-history.json, writes it
+# to the Wayland clipboard with wl-copy, and pastes via omarchy-wtype unless
+# --copy-only was requested.
+set -euo pipefail
+
+copy_only=0
+shift_insert=0
+history_index=""
+
+while (($#)); do
+  case $1 in
+    --copy-only) copy_only=1; shift ;;
+    --shift-insert) shift_insert=1; shift ;;
+    --history-index) history_index=${2:-}; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+
+history_file="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/clipboard-history.json"
+[[ -n $history_index && $history_index =~ ^[0-9]+$ && -f $history_file ]] || exit 1
+
+text=$(python3 - "$history_file" "$history_index" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(0)
+idx = int(sys.argv[2])
+if isinstance(data, list) and 0 <= idx < len(data):
+    entry = data[idx]
+    if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+        sys.stdout.write(entry["text"])
+PY
+)
+[[ -n $text ]] || exit 0
+
+command -v wl-copy >/dev/null 2>&1 || exit 1
+printf '%s' "$text" | wl-copy
+
+if (( ! copy_only )) && [[ -x /usr/libexec/omarchy-wtype ]]; then
+  sleep 0.08
+  if (( shift_insert )); then
+    /usr/libexec/omarchy-wtype -M shift -k Insert -m shift 2>/dev/null || true
+  else
+    /usr/libexec/omarchy-wtype -M ctrl v -m ctrl 2>/dev/null || true
+  fi
+fi

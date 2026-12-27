@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AOS Hub
+Comment=Live system health, quick tools, app hub, and Omni Recover Pro for AOS Lite
+Exec=aos-hub
+Icon=org.aoslite.hub
+Categories=System;Utility;
+Keywords=aos;hub;health;ram;battery;vault;backup;drop;doctor;recover;apps;store;
+StartupNotify=false
+StartupWMClass=org.aoslite.hub

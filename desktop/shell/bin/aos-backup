@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Create, verify, restore, and prune SHA-256 verified AOS Lite user backups
+# omarchy:group=system
+# omarchy:args=[create|list|restore <archive>|prune] [--dir <path>] [--keep <n>]
+
+"""Safe, verified backup and restore for AOS Lite user settings and documents.
+
+Archives user configs, active theme state, documents, and screenshots into
+~/Backups/aos-lite-backup-YYYYMMDD-HHMMSS.tar.gz with a SHA-256 sidecar file.
+Excludes transient caches, checks archive integrity and blocks path traversal
+before restoring, and supports automatic retention pruning for flash storage.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import sys
+import tarfile
+
+DEFAULT_TARGETS = (
+    ".config/omarchy",
+    ".config/omarchy-ipad",
+    ".config/labwc",
+    ".config/foot",
+    ".config/fastfetch",
+    ".local/state/omarchy/current",
+    "Documents",
+    "Pictures/Screenshots",
+)
+
+SKIP_PARTS = {"__pycache__", "cache", "Cache", "cache2", "thumbnails", ".Trash"}
+MAX_RESTORE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB safety cap
+MAX_RESTORE_MEMBERS = 20_000
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1048576), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def should_skip(rel_parts):
+    return any(part in SKIP_PARTS or part.endswith(".pyc") for part in rel_parts)
+
+
+def create_backup(home_dir, backup_dir, targets=DEFAULT_TARGETS):
+    home = Path(home_dir).resolve()
+    out_dir = Path(backup_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    archive = out_dir / f"aos-lite-backup-{stamp}.tar.gz"
+    suffix = 1
+    while archive.exists():
+        archive = out_dir / f"aos-lite-backup-{stamp}-{suffix}.tar.gz"
+        suffix += 1
+
+    included = []
+    with tarfile.open(archive, "w:gz") as tf:
+        for rel in targets:
+            src = home / rel
+            if not src.exists():
+                continue
+            if src.is_file():
+                tf.add(src, arcname=rel, recursive=False)
+                included.append(rel)
+                continue
+            for root, dirs, files in os.walk(src):
+                root_p = Path(root)
+                rel_root = root_p.relative_to(home)
+                dirs[:] = [d for d in sorted(dirs) if not should_skip(rel_root.parts + (d,))]
+                for fname in sorted(files):
+                    fpath = root_p / fname
+                    rel_f = fpath.relative_to(home)
+                    if should_skip(rel_f.parts) or fpath.is_symlink():
+                        continue
+                    tf.add(fpath, arcname=rel_f.as_posix(), recursive=False)
+                    included.append(rel_f.as_posix())
+
+    digest = sha256_file(archive)
+    meta = {
+        "os": "AOS Lite",
+        "created_utc": stamp,
+        "archive": archive.name,
+        "sha256": digest,
+        "bytes": archive.stat().st_size,
+        "files": len(included),
+    }
+    sidecar = archive.with_suffix(archive.suffix + ".sha256.json")
+    sidecar.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return archive, meta
+
+
+def verify_and_restore(archive_path, target_home, require_checksum=False, max_bytes=MAX_RESTORE_BYTES):
+    archive = Path(archive_path).resolve()
+    if not archive.is_file():
+        raise FileNotFoundError(f"Backup archive not found: {archive}")
+    sidecar = archive.with_suffix(archive.suffix + ".sha256.json")
+    if sidecar.is_file():
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+        actual = sha256_file(archive)
+        if actual != meta.get("sha256"):
+            raise ValueError(f"SHA-256 checksum mismatch for {archive.name}")
+    elif require_checksum:
+        raise ValueError(f"Missing required SHA-256 sidecar for {archive.name}")
+
+    dest = Path(target_home).resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    restored = 0
+    written_total = 0
+    with tarfile.open(archive, "r:gz") as tf:
+        members = tf.getmembers()
+        if len(members) > MAX_RESTORE_MEMBERS:
+            raise ValueError(f"Backup archive contains too many entries ({len(members)} > {MAX_RESTORE_MEMBERS})")
+        for m in members:
+            p = PurePosixPath(m.name)
+            if p.is_absolute() or ".." in p.parts:
+                raise ValueError(f"Refusing unsafe archive path: {m.name}")
+            if m.issym() or m.islnk() or m.isdev() or m.isfifo():
+                raise ValueError(f"Refusing special member in backup: {m.name}")
+        for m in members:
+            if not m.isfile():
+                continue
+            target = (dest / m.name).resolve()
+            if not target.is_relative_to(dest):
+                raise ValueError(f"Archive path escapes home: {m.name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src_fh = tf.extractfile(m)
+            if src_fh is not None:
+                with src_fh, target.open("wb") as out_fh:
+                    for chunk in iter(lambda: src_fh.read(65536), b""):
+                        written_total += len(chunk)
+                        if written_total > max_bytes:
+                            out_fh.close()
+                            target.unlink(missing_ok=True)
+                            raise ValueError(f"Backup archive exceeds safety limit ({max_bytes} bytes)")
+                        out_fh.write(chunk)
+                restored += 1
+    if not sidecar.is_file():
+        print(f"WARNING: Restored {archive.name} without a .sha256.json sidecar.", file=sys.stderr)
+    return restored
+
+
+def list_backups(backup_dir):
+    bdir = Path(backup_dir)
+    if not bdir.is_dir():
+        return []
+    return sorted(bdir.glob("aos-lite-backup-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def prune_backups(backup_dir, keep=5):
+    removed = []
+    for old in list_backups(backup_dir)[max(1, keep):]:
+        old.unlink(missing_ok=True)
+        old.with_suffix(old.suffix + ".sha256.json").unlink(missing_ok=True)
+        removed.append(old.name)
+    return removed
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="AOS Lite verified backup and restore")
+    parser.add_argument("action", nargs="?", default="list", choices=("create", "list", "restore", "prune"))
+    parser.add_argument("archive", nargs="?", default="", help="Archive path for restore")
+    parser.add_argument("--dir", default=str(Path.home() / "Backups"), help="Backup directory (default: ~/Backups)")
+    parser.add_argument("--home", default=str(Path.home()), help="Home directory to back up or restore into")
+    parser.add_argument("--keep", type=int, default=5, help="Backups to keep when pruning (default: 5)")
+    parser.add_argument("--require-checksum", action="store_true", help="Refuse restore if .sha256.json sidecar is missing")
+    args = parser.parse_args(argv)
+
+    if args.action == "create":
+        archive, meta = create_backup(args.home, args.dir)
+        print(f"Backup created: {archive}")
+        print(f"Files: {meta['files']} · Size: {meta['bytes']} bytes · SHA-256: {meta['sha256'][:16]}…")
+        return 0
+
+    if args.action == "list":
+        found = list_backups(args.dir)
+        if not found:
+            print(f"No backups in {args.dir}. Run: aos-backup create")
+            return 0
+        for p in found:
+            print(f"{p.name}  ({p.stat().st_size} bytes)")
+        return 0
+
+    if args.action == "restore":
+        if not args.archive:
+            print("Usage: aos-backup restore <archive.tar.gz>", file=sys.stderr)
+            return 2
+        count = verify_and_restore(args.archive, args.home, require_checksum=args.require_checksum)
+        print(f"Verified and restored {count} file(s) into {args.home}")
+        return 0
+
+    if args.action == "prune":
+        removed = prune_backups(args.dir, keep=args.keep)
+        print(f"Pruned {len(removed)} old backup(s) (kept newest {args.keep}).")
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

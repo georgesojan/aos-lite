@@ -1,0 +1,144 @@
+#!/bin/bash
+# Apply or flush the AOS Lite inbound firewall (/etc/aos-lite/firewall.nft).
+# Restricts inbound SSH to usb* interfaces unless /etc/aos-lite/wifi-ssh-enabled exists.
+set -euo pipefail
+
+RULESET=${AOS_FIREWALL_RULESET:-${OMARCHY_FIREWALL_RULESET:-/etc/aos-lite/firewall.nft}}
+LOCAL_RULESET=${AOS_FIREWALL_LOCAL:-${OMARCHY_FIREWALL_LOCAL:-/etc/aos-lite/firewall.local.nft}}
+WIFI_SSH_FLAG=${AOS_WIFI_SSH_FLAG:-${OMARCHY_WIFI_SSH_FLAG:-/etc/aos-lite/wifi-ssh-enabled}}
+TABLE=aos_lite
+
+apply_nft() {
+  [[ -r $RULESET ]] || { echo "aos-lite-firewall: missing ruleset $RULESET" >&2; return 1; }
+  nft -f "$RULESET"
+  if [[ -e $WIFI_SSH_FLAG ]]; then
+    nft add rule inet "$TABLE" input tcp dport 22 accept
+  fi
+  if [[ -r $LOCAL_RULESET ]]; then
+    nft -f "$LOCAL_RULESET" || echo "aos-lite-firewall: failed to load $LOCAL_RULESET" >&2
+  fi
+}
+
+flush_nft() {
+  nft delete table inet "$TABLE" 2>/dev/null || true
+}
+
+apply_iptables() {
+  local tool
+  for tool in iptables ip6tables; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    "$tool" -P INPUT DROP
+    "$tool" -P FORWARD DROP
+    "$tool" -P OUTPUT ACCEPT
+    "$tool" -F INPUT
+    "$tool" -A INPUT -i lo -j ACCEPT
+    "$tool" -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    "$tool" -A INPUT -m conntrack --ctstate INVALID -j DROP
+    if [[ $tool == iptables ]]; then
+      "$tool" -A INPUT -p icmp -m limit --limit 10/s -j ACCEPT
+      "$tool" -A INPUT -p udp --sport 67 --dport 68 -j ACCEPT
+    else
+      "$tool" -A INPUT -p ipv6-icmp -j ACCEPT
+      "$tool" -A INPUT -p udp --sport 547 --dport 546 -j ACCEPT
+    fi
+    "$tool" -A INPUT -i usb+ -p tcp --dport 22 -j ACCEPT
+    "$tool" -A INPUT -i usb+ -p udp --dport 67:68 -j ACCEPT
+    if [[ -e $WIFI_SSH_FLAG ]]; then
+      "$tool" -A INPUT -p tcp --dport 22 -j ACCEPT
+    fi
+  done
+}
+
+flush_iptables() {
+  local tool
+  for tool in iptables ip6tables; do
+    command -v "$tool" >/dev/null 2>&1 || continue
+    "$tool" -P INPUT ACCEPT
+    "$tool" -F INPUT
+  done
+}
+
+validate_temp_port() {
+  local port=${1:-}
+  [[ $port =~ ^[0-9]+$ ]] && ((port >= 1024 && port <= 65535)) || {
+    echo "aos-lite-firewall: port must be an integer between 1024 and 65535" >&2
+    exit 2
+  }
+}
+
+open_temp_port() {
+  local port=$1
+  validate_temp_port "$port"
+  if command -v nft >/dev/null 2>&1 && nft list table inet "$TABLE" >/dev/null 2>&1; then
+    close_temp_port "$port"
+    nft add rule inet "$TABLE" input tcp dport "$port" accept comment "\"aos-temp-$port\""
+  else
+    local tool
+    for tool in iptables ip6tables; do
+      command -v "$tool" >/dev/null 2>&1 || continue
+      "$tool" -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null || "$tool" -I INPUT 1 -p tcp --dport "$port" -j ACCEPT
+    done
+  fi
+}
+
+close_temp_port() {
+  local port=$1
+  validate_temp_port "$port"
+  if command -v nft >/dev/null 2>&1 && nft list table inet "$TABLE" >/dev/null 2>&1; then
+    local handle
+    while read -r handle; do
+      [[ -n $handle ]] && nft delete rule inet "$TABLE" input handle "$handle" 2>/dev/null || true
+    done < <(nft -a list chain inet "$TABLE" input 2>/dev/null | awk -v tag="\"aos-temp-$port\"" '$0 ~ tag { print $NF }')
+  else
+    local tool
+    for tool in iptables ip6tables; do
+      command -v "$tool" >/dev/null 2>&1 || continue
+      while "$tool" -D INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; do :; done
+    done
+  fi
+}
+
+case "${1:-apply}" in
+  apply)
+    if command -v nft >/dev/null 2>&1; then
+      if ! apply_nft; then
+        echo "aos-lite-firewall: CRITICAL: nftables failed to apply $RULESET (fail-closed warning)" >&2
+        exit 1
+      fi
+    elif command -v iptables >/dev/null 2>&1; then
+      if ! apply_iptables; then
+        echo "aos-lite-firewall: CRITICAL: iptables failed to apply fallback rules" >&2
+        exit 1
+      fi
+    else
+      echo "aos-lite-firewall: neither nft nor iptables is installed; skipping" >&2
+    fi
+    ;;
+  flush)
+    if command -v nft >/dev/null 2>&1; then
+      flush_nft
+    elif command -v iptables >/dev/null 2>&1; then
+      flush_iptables
+    fi
+    ;;
+  open-port)
+    open_temp_port "${2:-}"
+    ;;
+  close-port)
+    close_temp_port "${2:-}"
+    ;;
+  status)
+    if command -v nft >/dev/null 2>&1 && nft list table inet "$TABLE" >/dev/null 2>&1; then
+      echo "active (nftables)"
+      [[ -e $WIFI_SSH_FLAG ]] && echo "ssh: usb + wi-fi" || echo "ssh: usb-only"
+      exit 0
+    fi
+    echo "inactive"
+    [[ -e $WIFI_SSH_FLAG ]] && echo "ssh: usb + wi-fi" || echo "ssh: usb-only"
+    exit 1
+    ;;
+  *)
+    echo "Usage: apply-firewall apply|flush|status|open-port <port>|close-port <port>" >&2
+    exit 2
+    ;;
+esac

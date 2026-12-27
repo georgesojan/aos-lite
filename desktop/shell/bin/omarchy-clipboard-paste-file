@@ -1,0 +1,26 @@
+#!/bin/bash
+
+# omarchy:summary=Copy or paste an image/file entry from clipboard history on Wayland (Labwc)
+# omarchy:hidden=true
+
+# Labwc port: puts a stored clipboard image on the Wayland clipboard with its
+# MIME type and pastes via omarchy-wtype unless --copy-only was requested.
+set -euo pipefail
+
+copy_only=0
+if [[ ${1:-} == --copy-only ]]; then
+  copy_only=1
+  shift
+fi
+
+mime=${1:-}
+path=${2:-}
+[[ -n $mime && -n $path && -f $path ]] || exit 1
+
+command -v wl-copy >/dev/null 2>&1 || exit 1
+wl-copy --type "$mime" < "$path"
+
+if (( ! copy_only )) && [[ -x /usr/libexec/omarchy-wtype ]]; then
+  sleep 0.08
+  /usr/libexec/omarchy-wtype -M ctrl v -m ctrl 2>/dev/null || true
+fi

@@ -1,0 +1,48 @@
+#!/bin/bash
+
+# omarchy:summary=Open a clipboard history entry (URL, file, or image)
+# omarchy:hidden=true
+
+# Labwc port: opens a clipboard history entry's image, local file, or URL via
+# xdg-open; plain text is copied to the clipboard.
+set -euo pipefail
+
+history_index=""
+while (($#)); do
+  case $1 in
+    --history-index) history_index=${2:-}; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+history_file="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/clipboard-history.json"
+[[ -n $history_index && $history_index =~ ^[0-9]+$ && -f $history_file ]] || exit 1
+
+target=$(python3 - "$history_file" "$history_index" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(0)
+idx = int(sys.argv[2])
+if isinstance(data, list) and 0 <= idx < len(data):
+    entry = data[idx]
+    if isinstance(entry, dict):
+        if entry.get("path"):
+            print("path\t" + str(entry["path"]))
+        elif entry.get("text"):
+            print("text\t" + str(entry["text"]))
+PY
+)
+[[ -n $target ]] || exit 0
+
+kind=${target%%$'\t'*}
+value=${target#*$'\t'}
+
+if [[ $kind == path && -e $value ]]; then
+  exec setsid -f xdg-open "$value" >/dev/null 2>&1
+elif [[ $value =~ ^https?://[^[:space:]]+$ || -e $value ]]; then
+  exec setsid -f xdg-open "$value" >/dev/null 2>&1
+elif command -v wl-copy >/dev/null 2>&1; then
+  printf '%s' "$value" | wl-copy
+fi

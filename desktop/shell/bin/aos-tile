@@ -1,0 +1,77 @@
+#!/bin/bash
+
+# omarchy:summary=Tile, snap, maximize, fullscreen, or close the focused window under Labwc
+# omarchy:group=window
+# omarchy:args=[--delay <ms>] <left|right|top|bottom|maximize|fullscreen|overview|close>
+
+set -euo pipefail
+
+WTYPE=${OMARCHY_WTYPE:-/usr/libexec/omarchy-wtype}
+delay_ms=0
+
+while (($# > 0)); do
+  case "$1" in
+    --delay)
+      [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "Usage: aos-tile [--delay <ms>] <left|right|top|bottom|maximize|fullscreen|overview|close>" >&2; exit 2; }
+      delay_ms=$2
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: aos-tile [--delay <ms>] <left|right|top|bottom|maximize|fullscreen|overview|close>" >&2
+      exit 0
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+action=${1:-}
+[[ -n $action ]] || {
+  echo "Usage: aos-tile [--delay <ms>] <left|right|top|bottom|maximize|fullscreen|overview|close>" >&2
+  exit 2
+}
+
+if ((delay_ms > 0)); then
+  # Allow overlay surfaces (e.g. Control Center) to unmap so focus returns to the app window.
+  sleep "$(awk -v ms="$delay_ms" 'BEGIN { printf "%.3f", ms / 1000 }')"
+fi
+
+run_wtype() {
+  [[ -x $WTYPE ]] || {
+    echo "aos-tile: missing $WTYPE" >&2
+    exit 1
+  }
+  "$WTYPE" "$@"
+}
+
+case "$action" in
+  left)
+    run_wtype -M logo -M shift -k Left -m shift -m logo
+    ;;
+  right)
+    run_wtype -M logo -M shift -k Right -m shift -m logo
+    ;;
+  top)
+    run_wtype -M logo -M shift -k Up -m shift -m logo
+    ;;
+  bottom)
+    run_wtype -M logo -M shift -k Down -m shift -m logo
+    ;;
+  maximize)
+    run_wtype -M logo m -m logo
+    ;;
+  fullscreen)
+    run_wtype -M logo f -m logo
+    ;;
+  close)
+    run_wtype -M logo w -m logo
+    ;;
+  overview)
+    labwc --overview
+    ;;
+  *)
+    echo "aos-tile: unknown action: $action" >&2
+    exit 2
+    ;;
+esac

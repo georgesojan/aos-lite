@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Generate a Wi-Fi sharing QR matrix for the active NetworkManager connection
+# omarchy:group=network
+# omarchy:args=[--meta] [interface]
+
+"""Emit a square 0/1 QR matrix (and optional metadata header) for Wi-Fi sharing.
+
+When invoked with --meta [iface], prints:
+  meta\t<iface>\t<security>\t<ssid>
+followed by a square 0/1 module matrix including a 4-module quiet zone, matching
+the contract in shell/plugins/panels/wifiqr/Model.js. Uses qrencode if installed
+and falls back to a self-contained ISO/IEC 18004 Byte-mode ECC-M QR encoder.
+"""
+
+import shutil
+import subprocess
+import sys
+
+# ISO/IEC 18004 Table 9 (ECC Level M):
+# version -> (total_codewords, ec_per_block, g1_blocks, g1_data, g2_blocks, g2_data)
+_ECC_M = {
+    1: (26, 10, 1, 16, 0, 0),
+    2: (44, 16, 1, 28, 0, 0),
+    3: (70, 26, 1, 44, 0, 0),
+    4: (100, 18, 2, 32, 0, 0),
+    5: (134, 24, 2, 43, 0, 0),
+    6: (172, 16, 4, 27, 0, 0),
+    7: (196, 18, 4, 31, 0, 0),
+    8: (242, 22, 2, 38, 2, 39),
+    9: (292, 22, 3, 36, 2, 37),
+    10: (346, 26, 4, 43, 1, 44),
+}
+
+_ALIGN = {
+    1: (),
+    2: (6, 18),
+    3: (6, 22),
+    4: (6, 26),
+    5: (6, 30),
+    6: (6, 34),
+    7: (6, 22, 38),
+    8: (6, 24, 42),
+    9: (6, 26, 46),
+    10: (6, 28, 50),
+}
+
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_x = 1
+for _i in range(255):
+    _GF_EXP[_i] = _x
+    _GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _gf_mul(a, b):
+    return 0 if a == 0 or b == 0 else _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+
+
+def _rs_encode(data, ec_len):
+    gen = [1]
+    for i in range(ec_len):
+        nxt = [0] * (len(gen) + 1)
+        root = _GF_EXP[i]
+        for j, coef in enumerate(gen):
+            nxt[j] ^= coef
+            nxt[j + 1] ^= _gf_mul(coef, root)
+        gen = nxt
+    rem = [0] * ec_len
+    for byte in data:
+        factor = byte ^ rem[0]
+        rem = rem[1:] + [0]
+        if factor:
+            for i in range(ec_len):
+                rem[i] ^= _gf_mul(gen[i + 1], factor)
+    return rem
+
+
+def _format_bits(mask):
+    # ECC Level M = 00
+    data = mask & 0x7
+    rem = data << 10
+    for i in range(4, -1, -1):
+        if rem & (1 << (i + 10)):
+            rem ^= 0x537 << i
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _version_bits(version):
+    rem = version << 12
+    for i in range(5, -1, -1):
+        if rem & (1 << (i + 12)):
+            rem ^= 0x1F25 << i
+    return (version << 12) | rem
+
+
+def _mask_fn(mask, r, c):
+    if mask == 0:
+        return (r + c) % 2 == 0
+    if mask == 1:
+        return r % 2 == 0
+    if mask == 2:
+        return c % 3 == 0
+    if mask == 3:
+        return (r + c) % 3 == 0
+    if mask == 4:
+        return ((r // 2) + (c // 3)) % 2 == 0
+    if mask == 5:
+        return ((r * c) % 2 + (r * c) % 3) == 0
+    if mask == 6:
+        return (((r * c) % 2 + (r * c) % 3) % 2) == 0
+    return (((r + c) % 2 + (r * c) % 3) % 2) == 0
+
+
+def _penalty(grid):
+    n = len(grid)
+    score = 0
+    # N1: runs of 5+ identical modules in rows and columns.
+    for r in range(n):
+        run = 1
+        for c in range(1, n):
+            if grid[r][c] == grid[r][c - 1]:
+                run += 1
+            else:
+                if run >= 5:
+                    score += run - 2
+                run = 1
+        if run >= 5:
+            score += run - 2
+    for c in range(n):
+        run = 1
+        for r in range(1, n):
+            if grid[r][c] == grid[r - 1][c]:
+                run += 1
+            else:
+                if run >= 5:
+                    score += run - 2
+                run = 1
+        if run >= 5:
+            score += run - 2
+    # N2: 2x2 blocks of same color.
+    for r in range(n - 1):
+        for c in range(n - 1):
+            v = grid[r][c]
+            if v == grid[r][c + 1] == grid[r + 1][c] == grid[r + 1][c + 1]:
+                score += 3
+    # N3: finder-like patterns in rows/columns.
+    p1 = (1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0)
+    p2 = (0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1)
+    for r in range(n):
+        row = tuple(grid[r])
+        for c in range(n - 10):
+            seg = row[c:c + 11]
+            if seg == p1 or seg == p2:
+                score += 40
+    for c in range(n):
+        col = tuple(grid[r][c] for r in range(n))
+        for r in range(n - 10):
+            seg = col[r:r + 11]
+            if seg == p1 or seg == p2:
+                score += 40
+    # N4: dark ratio balance.
+    dark = sum(sum(row) for row in grid)
+    ratio = abs(dark * 100 // (n * n) - 50) // 5
+    score += ratio * 10
+    return score
+
+
+def encode_qr_matrix(payload, quiet=4):
+    """Return a square list of '0'/'1' strings representing an ISO/IEC 18004 QR code."""
+    raw = payload.encode('utf-8')
+    version = None
+    for v in range(1, 11):
+        _, _, g1_b, g1_d, g2_b, g2_d = _ECC_M[v]
+        data_cap = g1_b * g1_d + g2_b * g2_d
+        header_bits = 4 + (8 if v <= 9 else 16)
+        if header_bits + len(raw) * 8 <= data_cap * 8:
+            version = v
+            break
+    if version is None:
+        raise ValueError('Wi-Fi payload exceeds QR Version 10 capacity')
+
+    _, ec_len, g1_b, g1_d, g2_b, g2_d = _ECC_M[version]
+    data_cap = g1_b * g1_d + g2_b * g2_d
+
+    # Byte mode (0100) + length + payload + terminator + padding.
+    bits = [0, 1, 0, 0]
+    len_bits = 8 if version <= 9 else 16
+    for i in range(len_bits - 1, -1, -1):
+        bits.append((len(raw) >> i) & 1)
+    for b in raw:
+        for i in range(7, -1, -1):
+            bits.append((b >> i) & 1)
+    bits.extend([0] * min(4, data_cap * 8 - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    codewords = [
+        sum(bits[i + k] << (7 - k) for k in range(8))
+        for i in range(0, len(bits), 8)
+    ]
+    pad = (0xEC, 0x11)
+    while len(codewords) < data_cap:
+        codewords.append(pad[(len(codewords) - len(bits) // 8) % 2])
+
+    # Split into blocks and interleave data + Reed-Solomon EC codewords.
+    blocks, ec_blocks = [], []
+    offset = 0
+    for count, size in ((g1_b, g1_d), (g2_b, g2_d)):
+        for _ in range(count):
+            blk = codewords[offset:offset + size]
+            offset += size
+            blocks.append(blk)
+            ec_blocks.append(_rs_encode(blk, ec_len))
+
+    stream = []
+    max_data = max(len(b) for b in blocks)
+    for i in range(max_data):
+        for b in blocks:
+            if i < len(b):
+                stream.append(b[i])
+    for i in range(ec_len):
+        for e in ec_blocks:
+            stream.append(e[i])
+
+    stream_bits = [(cw >> k) & 1 for cw in stream for k in range(7, -1, -1)]
+
+    n = 17 + 4 * version
+    base = [[0] * n for _ in range(n)]
+    reserved = [[False] * n for _ in range(n)]
+
+    def set_func(r, c, val):
+        if 0 <= r < n and 0 <= c < n:
+            base[r][c] = 1 if val else 0
+            reserved[r][c] = True
+
+    # Finder patterns + separators.
+    for fr, fc in ((0, 0), (0, n - 7), (n - 7, 0)):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = fr + dr, fc + dc
+                if not (0 <= r < n and 0 <= c < n):
+                    continue
+                in_finder = 0 <= dr <= 6 and 0 <= dc <= 6
+                dark = in_finder and (
+                    dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4)
+                )
+                set_func(r, c, dark)
+
+    # Alignment patterns.
+    centers = _ALIGN[version]
+    for ar in centers:
+        for ac in centers:
+            if reserved[ar][ac]:
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    dark = max(abs(dr), abs(dc)) != 1
+                    set_func(ar + dr, ac + dc, dark)
+
+    # Timing patterns.
+    for i in range(8, n - 8):
+        if not reserved[6][i]:
+            set_func(6, i, i % 2 == 0)
+        if not reserved[i][6]:
+            set_func(i, 6, i % 2 == 0)
+
+    # Dark module + reserve format info positions.
+    set_func(n - 8, 8, 1)
+    for i in range(9):
+        if i != 6:
+            reserved[8][i] = True
+            reserved[i][8] = True
+    for i in range(8):
+        reserved[8][n - 1 - i] = True
+        reserved[n - 1 - i][8] = True
+
+    # Version information (v >= 7).
+    if version >= 7:
+        vbits = _version_bits(version)
+        for i in range(18):
+            bit = (vbits >> i) & 1
+            r = i // 3
+            c = n - 11 + (i % 3)
+            set_func(r, c, bit)
+            set_func(c, r, bit)
+
+    # Place data bits in upward/downward 2-column zigzag.
+    idx = 0
+    col = n - 1
+    up = True
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(n - 1, -1, -1) if up else range(n)
+        for row in rows:
+            for c in (col, col - 1):
+                if not reserved[row][c]:
+                    base[row][c] = stream_bits[idx] if idx < len(stream_bits) else 0
+                    idx += 1
+        col -= 2
+        up = not up
+
+    def apply_mask(mask):
+        grid = [row[:] for row in base]
+        for r in range(n):
+            for c in range(n):
+                if not reserved[r][c] and _mask_fn(mask, r, c):
+                    grid[r][c] ^= 1
+        fb = _format_bits(mask)
+        # Format bits around top-left finder (bit 14 -> bit 0).
+        tl_coords = (
+            (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+            (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+        )
+        for i, (r, c) in enumerate(tl_coords):
+            grid[r][c] = (fb >> (14 - i)) & 1
+        # Split copy around bottom-left and top-right finders.
+        for i in range(7):
+            grid[n - 1 - i][8] = (fb >> (14 - i)) & 1
+        for i in range(8):
+            grid[8][n - 8 + i] = (fb >> (7 - i)) & 1
+        return grid
+
+    best = min((apply_mask(m) for m in range(8)), key=_penalty)
+    size = n + 2 * quiet
+    zero_row = '0' * size
+    pad_side = '0' * quiet
+    out = [zero_row] * quiet
+    for row in best:
+        out.append(pad_side + ''.join('1' if v else '0' for v in row) + pad_side)
+    out.extend([zero_row] * quiet)
+    return out
+
+
+def qr_via_qrencode(payload):
+    if not shutil.which('qrencode'):
+        return None
+    proc = subprocess.run(
+        ['qrencode', '-t', 'ASCII', '-m', '4', '-l', 'M', '--', payload],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    raw_lines = [line.rstrip('\r\n') for line in proc.stdout.splitlines() if line]
+    if not raw_lines:
+        return None
+    width = len(raw_lines[0])
+    if any(len(line) != width for line in raw_lines):
+        return None
+    # qrencode -t ASCII prints two characters per horizontal module ("##" / "  ").
+    step = 2 if width == 2 * len(raw_lines) else 1
+    rows = [''.join('1' if ch == '#' else '0' for ch in line[::step]) for line in raw_lines]
+    if len(rows) != len(rows[0]):
+        return None
+    return rows
+
+
+def wifi_escape(value):
+    for ch in ('\\', ';', ',', '"', ':'):
+        value = value.replace(ch, '\\' + ch)
+    return value
+
+
+def nmcli(*args):
+    return subprocess.run(['nmcli', *args], capture_output=True, text=True, check=False)
+
+
+def active_wifi(requested_iface=''):
+    if not shutil.which('nmcli'):
+        raise RuntimeError('nmcli is required')
+    iface = requested_iface
+    if not iface:
+        res = nmcli('-t', '-f', 'DEVICE,TYPE,STATE', 'device')
+        for line in res.stdout.splitlines():
+            parts = line.split(':')
+            if len(parts) >= 3 and parts[1] == 'wifi' and parts[2] == 'connected':
+                iface = parts[0]
+                break
+    if not iface:
+        raise RuntimeError('No connected Wi-Fi network')
+
+    uuid = ''
+    res = nmcli('-t', '-f', 'GENERAL.CON-UUID', 'device', 'show', iface)
+    for line in res.stdout.splitlines():
+        if line.startswith('GENERAL.CON-UUID:'):
+            uuid = line.split(':', 1)[1].strip()
+            break
+    if not uuid:
+        res = nmcli('-t', '-f', 'UUID,TYPE,DEVICE', 'connection', 'show', '--active')
+        for line in res.stdout.splitlines():
+            parts = line.split(':')
+            if len(parts) >= 3 and parts[1] == '802-11-wireless' and parts[2] == iface:
+                uuid = parts[0]
+                break
+    if not uuid:
+        raise RuntimeError(f'No active Wi-Fi profile on {iface}')
+
+    ssid = nmcli('-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', uuid).stdout.strip()
+    if not ssid:
+        ssid = nmcli('-g', 'connection.id', 'connection', 'show', 'uuid', uuid).stdout.strip()
+    hidden = nmcli('-g', '802-11-wireless.hidden', 'connection', 'show', 'uuid', uuid).stdout.strip().lower() == 'yes'
+    key_mgmt = nmcli('-g', '802-11-wireless-security.key-mgmt', 'connection', 'show', 'uuid', uuid).stdout.strip().lower()
+
+    if key_mgmt in ('wpa-psk', 'sae', 'wpa-psk-sha256'):
+        security = 'WPA'
+        password = nmcli('-s', '-g', '802-11-wireless-security.psk', 'connection', 'show', 'uuid', uuid).stdout.strip()
+    elif key_mgmt == 'none':
+        security = 'WEP'
+        password = nmcli('-s', '-g', '802-11-wireless-security.wep-key0', 'connection', 'show', 'uuid', uuid).stdout.strip()
+    elif key_mgmt in ('wpa-eap', 'wpa-eap-suite-b-192'):
+        raise RuntimeError('Enterprise (802.1X) Wi-Fi networks cannot be shared by QR code')
+    else:
+        security = 'nopass'
+        password = ''
+
+    if security != 'nopass' and not password:
+        raise RuntimeError('Could not read saved Wi-Fi password')
+
+    parts = [f'WIFI:T:{security};S:{wifi_escape(ssid)};']
+    if password:
+        parts.append(f'P:{wifi_escape(password)};')
+    if hidden:
+        parts.append('H:true;')
+    parts.append(';')
+    return iface, security, ssid, ''.join(parts)
+
+
+def main(argv):
+    meta = False
+    payload_override = None
+    iface_arg = ''
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == '--meta':
+            meta = True
+        elif arg == '--payload' and i + 1 < len(argv):
+            i += 1
+            payload_override = argv[i]
+        elif arg in ('-h', '--help'):
+            print('Usage: omarchy-network-qr [--meta] [interface]', file=sys.stderr)
+            return 0
+        elif arg.startswith('-'):
+            print(f'Unknown option: {arg}', file=sys.stderr)
+            return 2
+        else:
+            iface_arg = arg
+        i += 1
+
+    try:
+        if payload_override is not None:
+            iface, security, ssid, payload = iface_arg or 'wlan0', 'WPA', 'test', payload_override
+        else:
+            iface, security, ssid, payload = active_wifi(iface_arg)
+        rows = qr_via_qrencode(payload) or encode_qr_matrix(payload)
+    except Exception as exc:
+        print(f'omarchy-network-qr: {exc}', file=sys.stderr)
+        return 1
+
+    if meta:
+        print(f'meta\t{iface}\t{security}\t{ssid}')
+    for row in rows:
+        print(row)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

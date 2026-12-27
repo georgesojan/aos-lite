@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Show AOS Lite hardware health, battery cycles, zram efficiency, DNS, and firewall status
+# omarchy:group=system
+# omarchy:args=[--json]
+
+"""One-shot hardware and security transparency dashboard for AOS Lite.
+
+Exposes the device diagnostics that iOS/iPadOS hide on older Apple hardware:
+battery design-vs-full health percentage, cycle count, temperature, RAM + zram
+compression ratio, CPU scaling governor, storage headroom, active DNS/ad-block
+provider, firewall/SSH policy, and update channel. Zero background polling.
+"""
+
+import argparse
+import json
+import platform
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip("\0\n ")
+    except OSError:
+        return ""
+
+
+def run_out(*argv):
+    try:
+        return subprocess.check_output(argv, stderr=subprocess.DEVNULL, text=True, timeout=3).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def collect_battery(power_root=Path("/sys/class/power_supply")):
+    if not power_root.is_dir():
+        return None
+    for supply in sorted(power_root.iterdir()):
+        if read_text(supply / "type") != "Battery":
+            continue
+        info = {
+            "status": read_text(supply / "status") or "Unknown",
+        }
+        cap = read_text(supply / "capacity")
+        if cap.isdigit():
+            info["percent"] = int(cap)
+        full = read_text(supply / "charge_full") or read_text(supply / "energy_full")
+        design = read_text(supply / "charge_full_design") or read_text(supply / "energy_full_design")
+        if full.isdigit() and design.isdigit() and int(design) > 0:
+            info["health_percent"] = max(1, min(100, round(int(full) * 100 / int(design))))
+        cycles = read_text(supply / "cycle_count")
+        if cycles.isdigit():
+            info["cycles"] = int(cycles)
+        temp_raw = read_text(supply / "temp")
+        if temp_raw.lstrip("-").isdigit():
+            info["temp_c"] = round(int(temp_raw) / 10.0, 1)
+        return info
+    return None
+
+
+def collect_memory(meminfo_path=Path("/proc/meminfo"), zram_root=Path("/sys/block/zram0")):
+    mem = {}
+    for line in read_text(meminfo_path).splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            mem[parts[0].rstrip(":")] = int(parts[1])
+    total_kb = mem.get("MemTotal", 0)
+    avail_kb = mem.get("MemAvailable", 0)
+    out = {}
+    if total_kb > 0:
+        used_kb = max(0, total_kb - avail_kb)
+        out["ram_total_mib"] = round(total_kb / 1024, 1)
+        out["ram_used_mib"] = round(used_kb / 1024, 1)
+        out["ram_used_percent"] = round(used_kb * 100 / total_kb, 1)
+    disksize = read_text(zram_root / "disksize")
+    if disksize.isdigit() and int(disksize) > 0:
+        out["zram_size_mib"] = round(int(disksize) / 1048576, 1)
+        alg_raw = read_text(zram_root / "comp_algorithm")
+        m = re.search(r"\[([^\]]+)\]", alg_raw)
+        if m:
+            out["zram_algorithm"] = m.group(1)
+        mm_stat = read_text(zram_root / "mm_stat").split()
+        if len(mm_stat) >= 2 and mm_stat[0].isdigit() and mm_stat[1].isdigit():
+            orig, compr = int(mm_stat[0]), int(mm_stat[1])
+            out["zram_orig_mib"] = round(orig / 1048576, 1)
+            out["zram_compressed_mib"] = round(compr / 1048576, 1)
+            if compr > 0:
+                out["zram_ratio"] = round(orig / compr, 2)
+    return out
+
+
+def collect_thermal(thermal_root=Path("/sys/class/thermal")):
+    if not thermal_root.is_dir():
+        return None
+    temps = []
+    for zone in sorted(thermal_root.glob("thermal_zone*")):
+        raw = read_text(zone / "temp")
+        try:
+            val = int(raw) / 1000.0
+            if 5.0 <= val <= 115.0:
+                temps.append(round(val, 1))
+        except ValueError:
+            pass
+    return max(temps) if temps else None
+
+
+def collect_report():
+    usage = shutil.disk_usage("/")
+    dns = run_out("omarchy-dns") or "Unknown"
+    channel = run_out("omarchy-channel-current") or "Unknown"
+    fw_active = run_out("systemctl", "is-active", "aos-firewall.service") == "active"
+    wifi_ssh = Path("/etc/aos-lite/wifi-ssh-enabled").exists()
+    governor = read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+
+    return {
+        "os": "AOS Lite",
+        "hostname": platform.node(),
+        "kernel": platform.release(),
+        "channel": channel,
+        "cpu_governor": governor or None,
+        "memory": collect_memory(),
+        "storage": {
+            "free_gb": round(usage.free / 1e9, 1),
+            "total_gb": round(usage.total / 1e9, 1),
+            "used_percent": round((usage.total - usage.free) * 100 / usage.total, 1) if usage.total else 0.0,
+        },
+        "battery": collect_battery(),
+        "thermal_max_c": collect_thermal(),
+        "dns_provider": dns,
+        "adblock_dns": dns == "AdGuard",
+        "firewall": {
+            "active": fw_active,
+            "ssh_scope": "usb+wifi" if wifi_ssh else "usb-only",
+        },
+    }
+
+
+def print_human(data):
+    print(f"AOS Lite System Health ({data['hostname']})")
+    print("-" * 44)
+    print(f"Channel  : {data['channel']}")
+    print(f"Kernel   : {data['kernel']}")
+    if data["cpu_governor"]:
+        print(f"CPU Gov  : {data['cpu_governor']}")
+    mem = data["memory"]
+    if "ram_total_mib" in mem:
+        print(f"RAM      : {mem['ram_used_mib']} / {mem['ram_total_mib']} MiB ({mem['ram_used_percent']}%)")
+    if "zram_size_mib" in mem:
+        alg = f" ({mem['zram_algorithm']})" if mem.get("zram_algorithm") else ""
+        ratio = f", {mem['zram_ratio']}x compression" if mem.get("zram_ratio") else ""
+        print(f"zram     : {mem['zram_size_mib']} MiB{alg}{ratio}")
+    st = data["storage"]
+    print(f"Storage  : {st['free_gb']} GB free of {st['total_gb']} GB ({st['used_percent']}% used)")
+    bat = data["battery"]
+    if bat:
+        bits = [f"{bat.get('percent', '?')}% ({bat['status']})"]
+        if "health_percent" in bat:
+            bits.append(f"{bat['health_percent']}% health")
+        if "cycles" in bat:
+            bits.append(f"{bat['cycles']} cycles")
+        if "temp_c" in bat:
+            bits.append(f"{bat['temp_c']} °C")
+        print(f"Battery  : {' · '.join(bits)}")
+    if data["thermal_max_c"] is not None:
+        print(f"Thermal  : {data['thermal_max_c']} °C peak")
+    ad = " (System-wide Ad-Block)" if data["adblock_dns"] else ""
+    print(f"DNS      : {data['dns_provider']}{ad}")
+    fw = data["firewall"]
+    print(f"Firewall : {'active' if fw['active'] else 'inactive'} (SSH: {fw['ssh_scope']})")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description="Show AOS Lite hardware health and security telemetry")
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    args = parser.parse_args(argv)
+    report = collect_report()
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print_human(report)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

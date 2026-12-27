@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Omni Recover Pro — selective Trash restore, signature file carving, USB/SD PhotoRec/TestDisk/ddrescue, and backup recovery
+# omarchy:group=system
+# omarchy:args=[menu|status|trash-list|trash-restore|drives|backups|carve|deep-scan|partition-scan|clone-drive] [--json]
+
+"""Omni Recover Pro backend for AOS Lite & AOS Hub.
+
+Layers recovery from safest/fastest to deepest:
+  1. Selective FreeDesktop Trash restore (~/.local/share/Trash) — categorized,
+     non-overwriting, $HOME-confined.
+  2. SHA-256 verified AOS Lite backup snapshots (~/Backups/aos-lite).
+  3. Built-in pure-Python binary signature carver (JPEG, PNG, PDF, ZIP/Office,
+     SQLite) for raw disk images (.img/.dd) with SHA-256 manifest generation
+     and bounded low-RAM streaming for 2 GB tablets.
+  4. Pro external Linux engines: PhotoRec (400+ formats), TestDisk (lost
+     partitions), and GNU ddrescue (resumable failing-drive cloning), always
+     writing strictly to ~/Recovered/<session>/ to protect source media.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+
+
+PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif", ".bmp", ".tiff", ".svg", ".raw", ".dng"}
+DOC_EXTS = {".pdf", ".txt", ".md", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".epub", ".xopp"}
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus", ".aac"}
+ARCHIVE_EXTS = {".zip", ".tar", ".gz", ".xz", ".zst", ".7z", ".rar", ".bz2"}
+
+SIGNATURES = {
+    "jpeg": {
+        "header": b"\xff\xd8\xff",
+        "footer": b"\xff\xd9",
+        "ext": ".jpg",
+        "max_bytes": 25 * 1024 * 1024,
+        "include_footer": True,
+    },
+    "png": {
+        "header": b"\x89PNG\r\n\x1a\n",
+        "footer": b"IEND\xaeB`\x82",
+        "ext": ".png",
+        "max_bytes": 25 * 1024 * 1024,
+        "include_footer": True,
+    },
+    "pdf": {
+        "header": b"%PDF-",
+        "footer": b"%%EOF",
+        "ext": ".pdf",
+        "max_bytes": 50 * 1024 * 1024,
+        "include_footer": True,
+    },
+    "zip": {
+        "header": b"PK\x03\x04",
+        "footer": b"PK\x05\x06",
+        "ext": ".zip",
+        "max_bytes": 50 * 1024 * 1024,
+        "include_footer": True,
+        "extra_tail": 18,
+    },
+}
+
+
+def classify_file(name, is_dir=False):
+    if is_dir:
+        return "Folders"
+    ext = Path(name).suffix.lower()
+    if ext in PHOTO_EXTS:
+        return "Photos"
+    if ext in DOC_EXTS:
+        return "Documents"
+    if ext in VIDEO_EXTS:
+        return "Videos"
+    if ext in AUDIO_EXTS:
+        return "Audio"
+    if ext in ARCHIVE_EXTS:
+        return "Archives"
+    return "Other"
+
+
+def human_size(num_bytes):
+    n = float(max(0, num_bytes))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024.0 or unit == "TB":
+            return f"{int(n)} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+    return f"{num_bytes} B"
+
+
+def trash_root(home):
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg and home == Path.home():
+        return Path(xdg) / "Trash"
+    return Path(home) / ".local/share/Trash"
+
+
+def parse_trashinfo(info_path):
+    orig = ""
+    deleted = ""
+    try:
+        text = info_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return orig, deleted
+    for line in text.splitlines():
+        if line.startswith("Path="):
+            orig = urllib.parse.unquote(line.split("=", 1)[1].strip())
+        elif line.startswith("DeletionDate="):
+            deleted = line.split("=", 1)[1].strip()
+    return orig, deleted
+
+
+def list_trash(home=None):
+    home = Path(home) if home else Path.home()
+    root = trash_root(home)
+    files_dir = root / "files"
+    info_dir = root / "info"
+    if not files_dir.is_dir():
+        return []
+    items = []
+    for entry in sorted(files_dir.iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+        orig, deleted = parse_trashinfo(info_dir / f"{entry.name}.trashinfo")
+        try:
+            st = entry.lstat()
+            size = st.st_size
+            is_dir = entry.is_dir() and not entry.is_symlink()
+        except OSError:
+            size = 0
+            is_dir = False
+        items.append({
+            "name": entry.name,
+            "category": classify_file(entry.name, is_dir=is_dir),
+            "trash_path": str(entry),
+            "original_path": orig,
+            "deleted_at": deleted,
+            "size_bytes": size,
+            "size_label": human_size(size),
+            "is_dir": is_dir,
+        })
+    return items
+
+
+def _unique_dest(dest):
+    if not dest.exists() and not dest.is_symlink():
+        return dest
+    stem = dest.stem
+    suffix = dest.suffix
+    parent = dest.parent
+    for idx in range(1, 1000):
+        cand = parent / f"{stem} (recovered {idx}){suffix}"
+        if not cand.exists() and not cand.is_symlink():
+            return cand
+    raise RuntimeError(f"Could not pick a unique destination for {dest}")
+
+
+def _safe_restore_target(home, name, original_path):
+    home_resolved = Path(home).resolve()
+    fallback = home_resolved / "Recovered" / Path(name).name
+    if not original_path:
+        return fallback
+    raw = Path(original_path)
+    if not raw.is_absolute():
+        raw = home_resolved / raw
+    try:
+        resolved = raw.resolve()
+        resolved.relative_to(home_resolved)
+        return resolved
+    except ValueError:
+        # Never write outside $HOME on automatic restore; land safely in ~/Recovered.
+        return fallback
+
+
+def restore_trash_item(name, home=None):
+    home = Path(home) if home else Path.home()
+    if "/" in name or "\\" in name or name in ("", ".", ".."):
+        raise ValueError(f"Invalid trash item name: {name}")
+    root = trash_root(home)
+    src = root / "files" / name
+    info = root / "info" / f"{name}.trashinfo"
+    if not src.exists() and not src.is_symlink():
+        raise FileNotFoundError(f"Trash item not found: {name}")
+    orig, _ = parse_trashinfo(info)
+    target = _unique_dest(_safe_restore_target(home, name, orig))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(target))
+    if info.is_file():
+        info.unlink()
+    return target
+
+
+def restore_all_trash(home=None):
+    home = Path(home) if home else Path.home()
+    restored = []
+    for item in list_trash(home):
+        dest = restore_trash_item(item["name"], home=home)
+        restored.append({"name": item["name"], "restored_to": str(dest)})
+    return restored
+
+
+def list_backups(home=None):
+    home = Path(home) if home else Path.home()
+    found = []
+    seen = set()
+    for backup_dir in (Path(home) / "Backups", Path(home) / "Backups/aos-lite"):
+        if not backup_dir.is_dir():
+            continue
+        for archive in backup_dir.glob("aos-lite-*.tar.gz"):
+            rp = archive.resolve()
+            if rp not in seen and archive.is_file():
+                seen.add(rp)
+                found.append(archive)
+    found.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    rows = []
+    for archive in found:
+        try:
+            st = archive.stat()
+        except OSError:
+            continue
+        sidecar = archive.with_suffix(archive.suffix + ".sha256.json")
+        rows.append({
+            "name": archive.name,
+            "path": str(archive),
+            "size_bytes": st.st_size,
+            "size_label": human_size(st.st_size),
+            "created_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime)),
+            "verified_sidecar": sidecar.is_file(),
+        })
+    return rows
+
+
+def parse_lsblk_json(raw_json):
+    """Parse `lsblk -J -b -o NAME,PATH,SIZE,MODEL,FSTYPE,MOUNTPOINT,TRAN,RM,TYPE`."""
+    try:
+        data = json.loads(raw_json)
+    except json.JSONDecodeError:
+        return []
+    drives = []
+
+    def walk(nodes, parent_tran="", parent_rm=False, parent_model=""):
+        for dev in nodes or []:
+            dtype = str(dev.get("type") or "")
+            name = str(dev.get("name") or "")
+            path = str(dev.get("path") or (f"/dev/{name}" if name else ""))
+            if name.startswith("zram") or name.startswith("loop"):
+                continue
+            tran = str(dev.get("tran") or parent_tran or "")
+            rm = bool(dev.get("rm")) or parent_rm or tran in ("usb", "mmc")
+            model = str(dev.get("model") or parent_model or "").strip()
+            fstype = str(dev.get("fstype") or "")
+            mount = str(dev.get("mountpoint") or "")
+            size_val = dev.get("size") or 0
+            try:
+                size_bytes = int(size_val)
+            except (TypeError, ValueError):
+                size_bytes = 0
+            children = dev.get("children") or []
+            child_mounts = {str(c.get("mountpoint") or "") for c in children}
+            is_system = (mount in ("/", "/boot", "/boot/efi")) or ("/" in child_mounts)
+            if dtype in ("disk", "part") and path:
+                drives.append({
+                    "name": name,
+                    "path": path,
+                    "type": dtype,
+                    "size_bytes": size_bytes,
+                    "size_label": human_size(size_bytes),
+                    "model": model or ("Removable Media" if rm else "Internal Storage"),
+                    "fstype": fstype or ("Disk" if dtype == "disk" else "unformatted"),
+                    "mountpoint": mount,
+                    "transport": tran or "internal",
+                    "removable": rm and not is_system,
+                    "protected": is_system,
+                })
+            if children:
+                walk(children, parent_tran=tran, parent_rm=rm, parent_model=model)
+
+    walk(data.get("blockdevices", []))
+    return drives
+
+
+def list_drives():
+    if not shutil.which("lsblk"):
+        return []
+    try:
+        proc = subprocess.run(
+            ["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,MODEL,FSTYPE,MOUNTPOINT,TRAN,RM,TYPE"],
+            capture_output=True, text=True, timeout=4, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return parse_lsblk_json(proc.stdout)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return []
+
+
+def _sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def carve_file(source_path, out_dir, types=None, max_files=200):
+    """Carve deleted/embedded files by binary header/footer signatures from a disk image.
+
+    Streams in 2 MiB windows with overlap to keep RAM tiny on 2 GB devices.
+    Writes a SHA-256 manifest.json alongside all carved files.
+    """
+    src = Path(source_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Source image not found: {source_path}")
+    dest_dir = Path(out_dir).resolve()
+    if dest_dir == src.parent:
+        raise ValueError("Recovery output directory must be separate from the source image directory")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    wanted = [t.lower() for t in (types or list(SIGNATURES.keys()) + ["sqlite"])]
+    active_sigs = {k: v for k, v in SIGNATURES.items() if k in wanted}
+    want_sqlite = "sqlite" in wanted
+
+    data = src.read_bytes() if src.stat().st_size <= 64 * 1024 * 1024 else None
+    carved = []
+    seen_hashes = set()
+
+    def save_blob(kind, ext, offset, blob):
+        if len(carved) >= max_files or len(blob) < 16:
+            return
+        digest = _sha256_bytes(blob)
+        if digest in seen_hashes:
+            return
+        seen_hashes.add(digest)
+        idx = len(carved) + 1
+        fname = f"omni-{idx:04d}-{kind}-off{offset}{ext}"
+        target = dest_dir / fname
+        target.write_bytes(blob)
+        carved.append({
+            "name": fname,
+            "path": str(target),
+            "kind": kind,
+            "offset": offset,
+            "size_bytes": len(blob),
+            "size_label": human_size(len(blob)),
+            "sha256": digest,
+        })
+
+    def scan_buffer(buf, base_offset):
+        for kind, spec in active_sigs.items():
+            hdr = spec["header"]
+            ftr = spec["footer"]
+            max_len = spec["max_bytes"]
+            extra_tail = spec.get("extra_tail", 0)
+            pos = 0
+            while len(carved) < max_files:
+                start = buf.find(hdr, pos)
+                if start == -1:
+                    break
+                search_end = min(len(buf), start + max_len)
+                end = buf.find(ftr, start + len(hdr), search_end)
+                if end == -1:
+                    pos = start + len(hdr)
+                    continue
+                stop = end + len(ftr) + extra_tail
+                if stop > len(buf):
+                    pos = start + len(hdr)
+                    continue
+                if kind == "zip":
+                    # Add ZIP EOCD comment length (last 2 bytes of the 22-byte EOCD).
+                    comment_len = struct.unpack_from("<H", buf, stop - 2)[0]
+                    if stop + comment_len <= len(buf):
+                        stop += comment_len
+                save_blob(kind, spec["ext"], base_offset + start, buf[start:stop])
+                pos = stop
+
+        if want_sqlite:
+            hdr = b"SQLite format 3\x00"
+            pos = 0
+            while len(carved) < max_files:
+                start = buf.find(hdr, pos)
+                if start == -1 or start + 32 > len(buf):
+                    break
+                page_size = struct.unpack_from(">H", buf, start + 16)[0]
+                if page_size == 1:
+                    page_size = 65536
+                page_count = struct.unpack_from(">I", buf, start + 28)[0]
+                total_len = page_size * page_count
+                valid_page = page_size >= 512 and (page_size & (page_size - 1)) == 0
+                if valid_page and 0 < total_len <= 32 * 1024 * 1024 and start + total_len <= len(buf):
+                    save_blob("sqlite", ".sqlite", base_offset + start, buf[start:start + total_len])
+                    pos = start + total_len
+                else:
+                    pos = start + len(hdr)
+
+    if data is not None:
+        scan_buffer(data, 0)
+    else:
+        # Low-RAM sliding window for images > 64 MiB.
+        chunk_size = 8 * 1024 * 1024
+        overlap = 2 * 1024 * 1024
+        offset = 0
+        with src.open("rb") as fh:
+            prev = b""
+            while len(carved) < max_files:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                buf = prev + chunk
+                scan_buffer(buf, offset - len(prev))
+                offset += len(chunk)
+                prev = buf[-overlap:] if len(buf) > overlap else buf
+
+    manifest = {
+        "tool": "Omni Recover Pro",
+        "source": str(src),
+        "output_dir": str(dest_dir),
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "count": len(carved),
+        "files": carved,
+    }
+    (dest_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return manifest
+
+
+def validate_device_path(dev):
+    if not dev:
+        return ""
+    if not re.fullmatch(r"/dev/[a-zA-Z0-9._/-]+", dev) or ".." in dev:
+        raise ValueError(f"Invalid block device path: {dev}")
+    return dev
+
+
+def collect_status(home=None):
+    home = Path(home) if home else Path.home()
+    trash_items = list_trash(home)
+    backups = list_backups(home)
+    recovered_dir = Path(home) / "Recovered"
+    recovered_entries = []
+    if recovered_dir.is_dir():
+        for entry in sorted(recovered_dir.iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)[:20]:
+            try:
+                st = entry.stat()
+                size = st.st_size
+            except OSError:
+                size = 0
+            recovered_entries.append({
+                "name": entry.name,
+                "path": str(entry),
+                "is_dir": entry.is_dir(),
+                "size_label": "Folder" if entry.is_dir() else human_size(size),
+            })
+    return {
+        "product": "Omni Recover Pro",
+        "trash_count": len(trash_items),
+        "trash_items": trash_items[:80],
+        "backup_count": len(backups),
+        "backups": backups[:20],
+        "latest_backup": backups[0]["path"] if backups else "",
+        "drives": list_drives(),
+        "recovered_dir": str(recovered_dir),
+        "recovered_count": len(recovered_entries),
+        "recovered_items": recovered_entries,
+        "has_photorec": bool(shutil.which("photorec")),
+        "has_testdisk": bool(shutil.which("testdisk")),
+        "has_ddrescue": bool(shutil.which("ddrescue")),
+        "builtin_carver": True,
+    }
+
+
+def _ensure_tool(binary, pkg):
+    if shutil.which(binary):
+        return True
+    print(f"{binary} (package '{pkg}') is not installed yet.")
+    if sys.stdin.isatty():
+        ans = input(f"Install '{pkg}' now via omarchy-pkg-add? [Y/n] ").strip().lower()
+        if ans not in ("", "y", "yes"):
+            return False
+        return subprocess.call(["omarchy-pkg-add", pkg]) == 0
+    print(f"Run: omarchy-pkg-add {pkg}")
+    return False
+
+
+def run_deep_scan(home=None, device=""):
+    home = Path(home) if home else Path.home()
+    dev = validate_device_path(device)
+    out_dir = Path(home) / "Recovered" / f"photorec-{time.strftime('%Y%m%d-%H%M%S')}"
+    print("Omni Recover Pro — PhotoRec Deep File Carver")
+    print("--------------------------------------------")
+    print("Recovers 400+ deleted photo, video, document, and archive formats.")
+    print(f"Output folder: {out_dir}")
+    print()
+    if not _ensure_tool("photorec", "testdisk"):
+        return 1
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = ["sudo", "photorec", "/d", str(out_dir)]
+    if dev:
+        argv.append(dev)
+    return subprocess.call(argv)
+
+
+def run_partition_scan(device=""):
+    dev = validate_device_path(device)
+    print("Omni Recover Pro — TestDisk Partition & Boot Sector Recovery")
+    print("------------------------------------------------------------")
+    if not _ensure_tool("testdisk", "testdisk"):
+        return 1
+    argv = ["sudo", "testdisk"]
+    if dev:
+        argv.append(dev)
+    return subprocess.call(argv)
+
+
+def run_clone_drive(home=None, device=""):
+    home = Path(home) if home else Path.home()
+    dev = validate_device_path(device)
+    print("Omni Recover Pro — GNU ddrescue Safe Drive Cloner")
+    print("-------------------------------------------------")
+    if not dev:
+        print("Usage: aos-recover clone-drive /dev/sdX", file=sys.stderr)
+        return 2
+    if not _ensure_tool("ddrescue", "ddrescue"):
+        return 1
+    out_dir = Path(home) / "Recovered"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    img = out_dir / f"clone-{Path(dev).name}-{stamp}.img"
+    mapfile = out_dir / f"clone-{Path(dev).name}-{stamp}.map"
+    print(f"Cloning {dev} -> {img}")
+    print(f"Resumable mapfile: {mapfile}")
+    return subprocess.call(["sudo", "ddrescue", "-d", "-r3", dev, str(img), str(mapfile)])
+
+
+def interactive_menu(home=None):
+    home = Path(home) if home else Path.home()
+    st = collect_status(home)
+    print("Omni Recover Pro (AOS Lite)")
+    print("===========================")
+    print(f"  Trash items available : {st['trash_count']}")
+    print(f"  Verified backups      : {st['backup_count']}")
+    print(f"  Connected drives      : {len(st['drives'])}")
+    print(f"  Pro engines           : PhotoRec={'yes' if st['has_photorec'] else 'no'} | TestDisk={'yes' if st['has_testdisk'] else 'no'} | ddrescue={'yes' if st['has_ddrescue'] else 'no'} | Built-in Carver=yes")
+    print()
+    print("  [1] Restore all deleted files from Trash")
+    print("  [2] List Trash items")
+    print("  [3] List & inspect SHA-256 backups (aos-backup)")
+    print("  [4] PhotoRec Deep File Carver (USB, SD, disk images)")
+    print("  [5] TestDisk Lost Partition Recovery")
+    print("  [6] Built-in Signature Carver on a disk image (.img/.dd)")
+    print("  [Q] Quit")
+    print()
+    choice = input("Choose an option: ").strip().lower()
+    if choice == "1":
+        if st["trash_count"] == 0:
+            print("Trash is empty.")
+            return 0
+        for row in restore_all_trash(home):
+            print(f"[ok] Restored {row['name']} -> {row['restored_to']}")
+        return 0
+    if choice == "2":
+        for item in st["trash_items"]:
+            print(f"  [{item['category']}] {item['name']} ({item['size_label']}) <- {item['original_path'] or '~/Recovered'}")
+        if not st["trash_items"]:
+            print("Trash is empty.")
+        return 0
+    if choice == "3":
+        return subprocess.call(["aos-backup", "list"]) if shutil.which("aos-backup") else 1
+    if choice == "4":
+        return run_deep_scan(home)
+    if choice == "5":
+        return run_partition_scan()
+    if choice == "6":
+        img = input("Path to .img/.dd file: ").strip()
+        if not img:
+            return 0
+        out = Path(home) / "Recovered" / f"omni-carve-{time.strftime('%Y%m%d-%H%M%S')}"
+        res = carve_file(img, out)
+        print(f"[ok] Carved {res['count']} file(s) -> {res['output_dir']}")
+        return 0
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Omni Recover Pro for AOS Lite")
+    parser.add_argument(
+        "action",
+        nargs="?",
+        default="menu",
+        choices=["menu", "status", "trash-list", "trash-restore", "drives", "backups", "carve", "deep-scan", "partition-scan", "clone-drive"],
+    )
+    parser.add_argument("target", nargs="?", default="", help="Filename, image path, or /dev/ device")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
+    parser.add_argument("--all", action="store_true", dest="restore_all", help="Restore all trash items")
+    parser.add_argument("--types", default="", help="Comma-separated signature types for carve (jpeg,png,pdf,zip,sqlite)")
+    parser.add_argument("--out", default="", help="Output folder for carved files")
+    args = parser.parse_args(argv)
+
+    home = Path.home()
+    try:
+        if args.action == "status":
+            st = collect_status(home)
+            print(json.dumps(st) if args.json else f"Omni Recover Pro | Trash: {st['trash_count']} | Backups: {st['backup_count']} | Drives: {len(st['drives'])}")
+            return 0
+        if args.action == "trash-list":
+            items = list_trash(home)
+            if args.json:
+                print(json.dumps({"items": items}))
+            else:
+                for item in items:
+                    print(f"{item['category']}\t{item['name']}\t{item['size_label']}\t{item['original_path']}")
+            return 0
+        if args.action == "trash-restore":
+            if args.restore_all or args.target in ("", "--all", "all"):
+                restored = restore_all_trash(home)
+                print(json.dumps({"restored": restored, "count": len(restored)}) if args.json else f"Restored {len(restored)} item(s) from Trash.")
+                return 0
+            dest = restore_trash_item(args.target, home=home)
+            print(json.dumps({"name": args.target, "restored_to": str(dest), "count": 1}) if args.json else f"Restored {args.target} -> {dest}")
+            return 0
+        if args.action == "drives":
+            drives = list_drives()
+            print(json.dumps({"drives": drives}) if args.json else "\n".join(f"{d['path']} ({d['size_label']} {d['fstype']})" for d in drives))
+            return 0
+        if args.action == "backups":
+            rows = list_backups(home)
+            print(json.dumps({"backups": rows}) if args.json else "\n".join(f"{b['name']} ({b['size_label']})" for b in rows))
+            return 0
+        if args.action == "carve":
+            if not args.target:
+                raise ValueError("Provide a disk image or file path to carve")
+            out_dir = Path(args.out) if args.out else (home / "Recovered" / f"omni-carve-{time.strftime('%Y%m%d-%H%M%S')}")
+            types = [t.strip() for t in args.types.split(",") if t.strip()] if args.types else None
+            manifest = carve_file(args.target, out_dir, types=types)
+            print(json.dumps(manifest) if args.json else f"Carved {manifest['count']} file(s) -> {manifest['output_dir']}")
+            return 0
+        if args.action == "deep-scan":
+            return run_deep_scan(home, device=args.target)
+        if args.action == "partition-scan":
+            return run_partition_scan(device=args.target)
+        if args.action == "clone-drive":
+            return run_clone_drive(home, device=args.target)
+        return interactive_menu(home)
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

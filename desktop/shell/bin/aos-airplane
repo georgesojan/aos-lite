@@ -1,0 +1,111 @@
+#!/bin/bash
+
+# omarchy:summary=Toggle Airplane Mode (disables Wi-Fi and Bluetooth, restoring prior state when turned off)
+# omarchy:group=network
+# omarchy:args=[on|off|toggle|status]
+
+set -euo pipefail
+
+STATE_DIR=${OMARCHY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy}
+STATE_FILE="$STATE_DIR/airplane-mode"
+
+wifi_is_on() {
+  if command -v nmcli >/dev/null 2>&1; then
+    [[ $(nmcli -t -f WIFI general 2>/dev/null || nmcli radio wifi 2>/dev/null || true) == enabled ]]
+    return $?
+  fi
+  if command -v rfkill >/dev/null 2>&1; then
+    ! rfkill list wifi 2>/dev/null | grep -q 'Soft blocked: yes'
+    return $?
+  fi
+  return 1
+}
+
+bt_is_on() {
+  if command -v omarchy-bluetooth-power >/dev/null 2>&1; then
+    omarchy-bluetooth-power is-on
+    return $?
+  fi
+  if command -v rfkill >/dev/null 2>&1; then
+    ! rfkill list bluetooth 2>/dev/null | grep -q 'Soft blocked: yes'
+    return $?
+  fi
+  return 1
+}
+
+set_wifi() {
+  local mode=$1
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli radio wifi "$mode" >/dev/null 2>&1 || true
+  elif command -v rfkill >/dev/null 2>&1; then
+    [[ $mode == on ]] && rfkill unblock wifi >/dev/null 2>&1 || rfkill block wifi >/dev/null 2>&1 || true
+  fi
+}
+
+set_bt() {
+  local mode=$1
+  if command -v omarchy-bluetooth-power >/dev/null 2>&1; then
+    omarchy-bluetooth-power "$mode" >/dev/null 2>&1 || true
+  elif command -v rfkill >/dev/null 2>&1; then
+    [[ $mode == on ]] && rfkill unblock bluetooth >/dev/null 2>&1 || rfkill block bluetooth >/dev/null 2>&1 || true
+  fi
+}
+
+turn_on() {
+  local prev_wifi=0 prev_bt=0
+  if wifi_is_on; then prev_wifi=1; fi
+  if bt_is_on; then prev_bt=1; fi
+  mkdir -p "$STATE_DIR"
+  printf 'active=1\nwifi=%d\nbt=%d\n' "$prev_wifi" "$prev_bt" >"$STATE_FILE"
+  set_wifi off
+  set_bt off
+}
+
+turn_off() {
+  local prev_wifi=1 prev_bt=0
+  if [[ -r $STATE_FILE ]]; then
+    prev_wifi=$(awk -F= '$1 == "wifi" { print $2; exit }' "$STATE_FILE")
+    prev_bt=$(awk -F= '$1 == "bt" { print $2; exit }' "$STATE_FILE")
+    prev_wifi=${prev_wifi:-1}
+    prev_bt=${prev_bt:-0}
+    rm -f -- "$STATE_FILE"
+  fi
+  if [[ $prev_wifi == 1 ]]; then set_wifi on; fi
+  if [[ $prev_bt == 1 ]]; then set_bt on; fi
+}
+
+is_active() {
+  [[ -f $STATE_FILE ]]
+}
+
+case "${1:-status}" in
+  on)
+    turn_on
+    ;;
+  off)
+    turn_off
+    ;;
+  clear)
+    rm -f -- "$STATE_FILE"
+    ;;
+  toggle)
+    if is_active; then
+      turn_off
+    else
+      turn_on
+    fi
+    ;;
+  status)
+    if is_active; then
+      echo "on"
+      exit 0
+    else
+      echo "off"
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Usage: aos-airplane [on|off|toggle|status|clear]" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,20 @@
+#!/bin/bash
+
+# omarchy:summary=Copy and insert a selected emoji on Wayland (Labwc)
+# omarchy:hidden=true
+
+# Labwc port: put the chosen emoji on the Wayland clipboard and type it into
+# the focused surface through omarchy-wtype once the picker overlay unmaps.
+set -euo pipefail
+
+emoji=${1:-}
+[[ -n $emoji ]] || exit 0
+
+if command -v wl-copy >/dev/null 2>&1; then
+  printf '%s' "$emoji" | wl-copy
+fi
+
+if [[ -x /usr/libexec/omarchy-wtype ]]; then
+  sleep 0.08
+  /usr/libexec/omarchy-wtype -- "$emoji" 2>/dev/null || true
+fi

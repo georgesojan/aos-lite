@@ -1,0 +1,20 @@
+#!/bin/bash
+
+# omarchy:summary=Exit 0 when a Wi-Fi interface is connected via NetworkManager
+# omarchy:group=network
+
+set -euo pipefail
+
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli -t -f TYPE,STATE device 2>/dev/null | grep -Eq '^wifi:connected(\b|$)'
+  exit $?
+fi
+
+# Fallback when nmcli is absent: check wireless operstate.
+for path in /sys/class/net/*/wireless; do
+  [[ -d $path ]] || continue
+  iface=${path%/wireless}
+  [[ -r $iface/operstate && $(<"$iface/operstate") == up ]] && exit 0
+done
+
+exit 1

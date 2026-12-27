@@ -1,0 +1,8 @@
+NAME="AOS Lite"
+PRETTY_NAME="AOS Lite"
+ID=aos-lite
+ID_LIKE="omarchy archarm arch"
+BUILD_ID=rolling
+ANSI_COLOR="38;2;122;162;247"
+HOME_URL="https://omarchy.org/"
+LOGO=archlinux-logo

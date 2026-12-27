@@ -1,0 +1,80 @@
+#!/bin/sh
+# Omarchy A / AOS Lite on boards with 2 GiB of RAM or less (1 GB and 2 GB
+# Apple A5–A11 iPads and iPhones, including iPad 5, iPad 6, and iPad 7):
+# keep the shell in RAM and let apps pay for memory pressure instead.
+#
+# The login session's scope holds Labwc, Quickshell and the session helpers;
+# apps run in their own scopes under the user manager (uwsm-app). With
+# MemoryLow on the session scope and its parent slices, reclaim takes the
+# apps' and the system services' cold pages first. On the iPhone 5 the shell's
+# pages had been pushed out to zram at an idle desktop, and opening the app
+# drawer took 456 major faults (444 of them swap-ins) to bring them back.
+# The session scope's whole charge at idle was 194 MiB, page cache included.
+# On the iPhone 6 (64-bit) under a 450 MiB app, the shell's swap-out fell
+# by 87 % and its major faults by half.
+#
+# With the multi-gen LRU in the kernel, min_ttl_ms keeps the pages used in the
+# last second: when even those would go, the OOM killer ends an app rather
+# than letting the session thrash.
+#
+# A generator, so the check runs before any unit loads and other boards get
+# nothing: systemd runs it at boot and on daemon-reload with the output
+# directory as $1.
+set -eu
+out=${1:?usage: omarchy-a-small-ram NORMAL_DIR}
+mem=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+[ "${mem:-0}" -gt 0 ] && [ "$mem" -lt 2560 ] || exit 0
+
+conf=50-omarchy-a-small-ram.conf
+for unit in user.slice:Slice user-.slice:Slice session-.scope:Scope; do
+	name=${unit%%:*}
+	mkdir -p "$out/$name.d"
+	printf '# omarchy-a-small-ram (%s MiB of RAM)\n[%s]\nMemoryLow=192M\n' \
+		"$mem" "${unit#*:}" > "$out/$name.d/$conf"
+done
+
+# On 2 GiB boards (e.g. iPad 6 / j71b), budget OS userspace at <= 500 MiB
+# (system.slice max 224 MiB + session-.scope soft high 276 MiB) and reserve
+# up to 1.5 GiB (1536 MiB) in app.slice for user applications + zram swap.
+# Keep session-.scope soft-capped (MemoryHigh, not hard MemoryMax) so a
+# momentary Retina GPU/UI spike never crashes the desktop shell.
+if [ "$mem" -ge 1536 ]; then
+	mkdir -p "$out/system.slice.d"
+	cat > "$out/system.slice.d/$conf" << EOF
+# omarchy-a-small-ram ($mem MiB RAM): cap OS background daemons
+[Slice]
+MemoryHigh=160M
+MemoryMax=224M
+MemorySwapMax=128M
+EOF
+	printf 'MemoryHigh=276M\n' >> "$out/session-.scope.d/$conf"
+
+	mkdir -p "$out/sysinit.target.wants"
+	cat > "$out/omarchy-a-app-budget.service" << 'UNIT'
+# omarchy-a-small-ram: dedicate 1.5 GiB app.slice budget on 2 GiB boards
+[Unit]
+Description=Configure 1.5 GiB app.slice RAM budget for AOS Lite
+DefaultDependencies=no
+Before=user@.service sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'mkdir -p /run/systemd/user/app.slice.d && printf "[Slice]\nMemoryHigh=1408M\nMemoryMax=1536M\n" > /run/systemd/user/app.slice.d/50-omarchy-a-small-ram.conf'
+UNIT
+	ln -sf ../omarchy-a-app-budget.service "$out/sysinit.target.wants/omarchy-a-app-budget.service"
+fi
+
+mkdir -p "$out/sysinit.target.wants"
+cat > "$out/omarchy-a-lru-min-ttl.service" << 'UNIT'
+# omarchy-a-small-ram: keep the last second's working set (multi-gen LRU)
+[Unit]
+Description=Keep the last second's working set in RAM
+DefaultDependencies=no
+Before=sysinit.target
+ConditionPathExists=/sys/kernel/mm/lru_gen/min_ttl_ms
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms'
+UNIT
+ln -sf ../omarchy-a-lru-min-ttl.service "$out/sysinit.target.wants/omarchy-a-lru-min-ttl.service"

@@ -1,0 +1,220 @@
+#!/bin/bash
+
+# omarchy:summary=Lock or unlock an encrypted ~/Private vault (gocryptfs or AES-256 PBKDF2 OpenSSL)
+# omarchy:group=security
+# omarchy:args=[init|unlock|lock|status]
+
+set -euo pipefail
+
+VAULT_PLAIN=${OMARCHY_VAULT_PLAIN:-"$HOME/Private"}
+VAULT_STORE=${OMARCHY_VAULT_STORE:-"${XDG_DATA_HOME:-$HOME/.local/share}/aos-vault"}
+ARCHIVE_FILE="$VAULT_STORE/private.tar.enc"
+HMAC_FILE="$VAULT_STORE/private.tar.enc.hmac"
+GOCRYPT_DIR="$VAULT_STORE/cipher"
+PBKDF2_ITER=600000
+
+die() { echo "aos-vault: $*" >&2; exit 1; }
+
+use_gocryptfs() {
+  command -v gocryptfs >/dev/null 2>&1 && command -v fusermount3 >/dev/null 2>&1
+}
+
+is_mounted() {
+  command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$VAULT_PLAIN" 2>/dev/null
+}
+
+read_passphrase() {
+  local prompt=$1 confirm=${2:-0} p1 p2
+  if [[ -n ${OMARCHY_VAULT_PASSPHRASE:-} ]]; then
+    printf '%s' "$OMARCHY_VAULT_PASSPHRASE"
+    return 0
+  fi
+  read -r -s -p "$prompt: " p1 </dev/tty
+  echo >&2
+  [[ -n $p1 ]] || die "Passphrase cannot be empty"
+  if ((confirm)); then
+    read -r -s -p "Confirm passphrase: " p2 </dev/tty
+    echo >&2
+    [[ $p1 == "$p2" ]] || die "Passphrases do not match"
+  fi
+  printf '%s' "$p1"
+}
+
+vault_status() {
+  if [[ -d $GOCRYPT_DIR ]]; then
+    if is_mounted; then
+      echo "unlocked (gocryptfs) · $VAULT_PLAIN"
+      return 0
+    fi
+    echo "locked (gocryptfs) · $GOCRYPT_DIR"
+    return 1
+  elif [[ -f $ARCHIVE_FILE ]]; then
+    if [[ -d $VAULT_PLAIN ]] && [[ -n "$(ls -A "$VAULT_PLAIN" 2>/dev/null)" ]]; then
+      echo "unlocked (aes-256-pbkdf2) · $VAULT_PLAIN"
+      return 0
+    fi
+    echo "locked (aes-256-pbkdf2) · $ARCHIVE_FILE"
+    return 1
+  else
+    echo "not initialized (run: aos-vault init)"
+    return 1
+  fi
+}
+
+vault_init() {
+  mkdir -p -m 700 "$VAULT_STORE" "$VAULT_PLAIN"
+  chmod 700 "$VAULT_STORE" "$VAULT_PLAIN"
+  if use_gocryptfs; then
+    [[ ! -f $GOCRYPT_DIR/gocryptfs.conf ]] || die "Vault already initialized at $GOCRYPT_DIR"
+    mkdir -p -m 700 "$GOCRYPT_DIR"
+    gocryptfs -init "$GOCRYPT_DIR"
+    gocryptfs "$GOCRYPT_DIR" "$VAULT_PLAIN"
+    echo "Encrypted vault initialized and mounted at $VAULT_PLAIN"
+    echo "Run 'aos-vault lock' when finished."
+    return 0
+  fi
+  command -v openssl >/dev/null 2>&1 || die "Requires gocryptfs or openssl"
+  [[ ! -f $ARCHIVE_FILE ]] || die "Vault already initialized at $ARCHIVE_FILE"
+  printf 'Place private files in this folder, then run: aos-vault lock\n' >"$VAULT_PLAIN/README.txt"
+  chmod 600 "$VAULT_PLAIN/README.txt"
+  vault_lock 1
+  echo "Vault initialized (AES-256-CBC + PBKDF2-SHA256 $PBKDF2_ITER iterations)."
+  echo "Run 'aos-vault unlock' to access $VAULT_PLAIN."
+}
+
+derive_hmac_key() {
+  local pass=$1
+  printf 'aos-vault-hmac-v1:%s' "$pass" | openssl dgst -sha256 -binary | od -An -tx1 | tr -d ' \n'
+}
+
+compute_file_hmac() {
+  local target=$1 pass=$2 hkey
+  hkey=$(derive_hmac_key "$pass")
+  openssl dgst -sha256 -mac HMAC -macopt "hexkey:$hkey" "$target" | awk '{print $NF}'
+}
+
+verify_tar_safe() {
+  local list_output=$1 entry
+  while IFS= read -r entry; do
+    [[ -z $entry ]] && continue
+    if [[ $entry == /* ]] || [[ $entry == *"../"* ]] || [[ $entry == ".." ]]; then
+      die "Unsafe archive member rejected: $entry"
+    fi
+  done <<< "$list_output"
+}
+
+vault_lock() {
+  local confirm=${1:-0}
+  if [[ -d $GOCRYPT_DIR ]]; then
+    if is_mounted; then
+      fusermount3 -u "$VAULT_PLAIN" || fusermount -u "$VAULT_PLAIN"
+      echo "Vault locked ($VAULT_PLAIN unmounted)."
+    else
+      echo "Vault is already locked."
+    fi
+    return 0
+  fi
+  command -v openssl >/dev/null 2>&1 || die "openssl is required"
+  [[ -d $VAULT_PLAIN ]] || die "Nothing to lock ($VAULT_PLAIN missing)"
+  mkdir -p -m 700 "$VAULT_STORE"
+  local pass tmp_enc tmp_hmac hmac_hex
+  pass=$(read_passphrase "Vault passphrase" "$confirm")
+  tmp_enc=$(mktemp "$VAULT_STORE/.vault.XXXXXX")
+  tmp_hmac=$(mktemp "$VAULT_STORE/.vault-hmac.XXXXXX")
+  chmod 600 "$tmp_enc" "$tmp_hmac"
+  # Passphrase flows over file descriptor 3 instead of environment variables (/proc/*/environ).
+  if ! tar -C "$VAULT_PLAIN" -cf - . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter "$PBKDF2_ITER" -md sha256 -pass fd:3 -out "$tmp_enc" 3<<<"$pass"; then
+    rm -f -- "$tmp_enc" "$tmp_hmac"
+    die "Encryption failed"
+  fi
+  # Re-verify decryption before removing plaintext so a failed write can never lose data.
+  if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter "$PBKDF2_ITER" -md sha256 -pass fd:3 -in "$tmp_enc" 3<<<"$pass" | tar -tf - >/dev/null; then
+    rm -f -- "$tmp_enc" "$tmp_hmac"
+    die "Verification failed; plaintext left intact"
+  fi
+  hmac_hex=$(compute_file_hmac "$tmp_enc" "$pass")
+  printf '%s\n' "$hmac_hex" >"$tmp_hmac"
+  mv -f "$tmp_enc" "$ARCHIVE_FILE"
+  mv -f "$tmp_hmac" "$HMAC_FILE"
+  chmod 600 "$ARCHIVE_FILE" "$HMAC_FILE"
+  if command -v shred >/dev/null 2>&1; then
+    find "$VAULT_PLAIN" -type f -exec shred -u {} + 2>/dev/null || true
+  fi
+  find "$VAULT_PLAIN" -mindepth 1 -delete
+  echo "Vault encrypted and authenticated (AES-256-CBC + HMAC-SHA256): $ARCHIVE_FILE"
+}
+
+vault_unlock() {
+  mkdir -p -m 700 "$VAULT_PLAIN"
+  chmod 700 "$VAULT_PLAIN"
+  if [[ -d $GOCRYPT_DIR ]]; then
+    is_mounted && { echo "Vault is already unlocked at $VAULT_PLAIN"; return 0; }
+    gocryptfs "$GOCRYPT_DIR" "$VAULT_PLAIN"
+    echo "Vault unlocked at $VAULT_PLAIN"
+    return 0
+  fi
+  [[ -f $ARCHIVE_FILE ]] || die "No vault found. Run 'aos-vault init' first."
+  command -v openssl >/dev/null 2>&1 || die "openssl is required"
+  local pass expected actual tmp_tar listing
+  pass=$(read_passphrase "Vault passphrase" 0)
+  if [[ -f $HMAC_FILE ]]; then
+    expected=$(tr -d '[:space:]' <"$HMAC_FILE")
+    actual=$(compute_file_hmac "$ARCHIVE_FILE" "$pass")
+    if [[ -z $expected || $actual != "$expected" ]]; then
+      die "Wrong passphrase or tampered vault archive (HMAC mismatch)"
+    fi
+  else
+    echo "aos-vault: WARNING: legacy vault has no HMAC sidecar; re-lock after unlocking to upgrade." >&2
+  fi
+  tmp_tar=$(mktemp "$VAULT_STORE/.unlock.XXXXXX")
+  chmod 600 "$tmp_tar"
+  trap 'rm -f -- "${tmp_tar:-}"' RETURN
+  if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter "$PBKDF2_ITER" -md sha256 -pass fd:3 -in "$ARCHIVE_FILE" -out "$tmp_tar" 3<<<"$pass" 2>/dev/null; then
+    die "Wrong passphrase or corrupted vault archive"
+  fi
+  if ! listing=$(tar -tf "$tmp_tar" 2>/dev/null); then
+    die "Wrong passphrase or corrupted vault archive"
+  fi
+  verify_tar_safe "$listing"
+  tar --no-same-owner --no-same-permissions -C "$VAULT_PLAIN" -xf "$tmp_tar"
+  rm -f -- "$tmp_tar"
+  trap - RETURN
+  echo "Vault unlocked at $VAULT_PLAIN (remember to run 'aos-vault lock' when done)."
+}
+
+interactive_menu() {
+  echo "AOS Lite Private Vault"
+  echo "----------------------"
+  vault_status || true
+  echo
+  if [[ -t 0 ]]; then
+    echo "  [1] Initialize new vault"
+    echo "  [2] Unlock ~/Private"
+    echo "  [3] Lock & encrypt ~/Private"
+    echo "  [Q] Quit"
+    echo
+    local choice=""
+    read -r -p "Choose an option: " choice || return 0
+    case "${choice,,}" in
+      1) vault_init ;;
+      2) vault_unlock ;;
+      3) vault_lock 0 ;;
+      q|"") return 0 ;;
+      *) die "Unknown option: $choice" ;;
+    esac
+  else
+    echo "Commands: aos-vault init | unlock | lock | status"
+  fi
+}
+
+case "${1:-}" in
+  init) vault_init ;;
+  unlock) vault_unlock ;;
+  lock) vault_lock 0 ;;
+  status) vault_status ;;
+  "") interactive_menu ;;
+  *)
+    echo "Usage: aos-vault [init|unlock|lock|status]" >&2
+    exit 2
+    ;;
+esac

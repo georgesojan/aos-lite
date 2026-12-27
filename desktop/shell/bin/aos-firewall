@@ -1,0 +1,73 @@
+#!/bin/bash
+
+# omarchy:summary=Manage the AOS Lite inbound firewall and SSH network access
+# omarchy:group=security
+# omarchy:args=[status|enable|disable|wifi-ssh <on|off>|wifi-ssh-enabled]
+
+set -euo pipefail
+
+APPLY=${AOS_FIREWALL_APPLY:-${OMARCHY_FIREWALL_APPLY:-/usr/lib/omarchy-a/apply-firewall}}
+WIFI_SSH_FLAG=${AOS_WIFI_SSH_FLAG:-${OMARCHY_WIFI_SSH_FLAG:-/etc/aos-lite/wifi-ssh-enabled}}
+UNIT=aos-firewall.service
+
+run_root() {
+  if ((EUID == 0)); then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+case "${1:-status}" in
+  status)
+    "$APPLY" status || true
+    ;;
+  enable)
+    run_root systemctl enable --now "$UNIT"
+    echo "AOS Lite firewall enabled (USB-only SSH unless Wi-Fi SSH is turned on)."
+    ;;
+  disable)
+    run_root systemctl disable --now "$UNIT"
+    echo "AOS Lite firewall disabled."
+    ;;
+  wifi-ssh-enabled)
+    [[ -e $WIFI_SSH_FLAG ]]
+    ;;
+  wifi-ssh)
+    case "${2:-}" in
+      on)
+        run_root install -d -m 755 "$(dirname "$WIFI_SSH_FLAG")"
+        run_root touch "$WIFI_SSH_FLAG"
+        run_root "$APPLY" apply
+        echo "SSH over Wi-Fi enabled (key-based login only)."
+        ;;
+      off)
+        run_root rm -f -- "$WIFI_SSH_FLAG"
+        run_root "$APPLY" apply
+        echo "SSH restricted to USB only (172.16.42.1)."
+        ;;
+      *)
+        echo "Usage: aos-firewall wifi-ssh <on|off>" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  temp-port)
+    case "${2:-}" in
+      open)
+        run_root "$APPLY" open-port "${3:-}"
+        ;;
+      close)
+        run_root "$APPLY" close-port "${3:-}"
+        ;;
+      *)
+        echo "Usage: aos-firewall temp-port <open|close> <port>" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "Usage: aos-firewall [status|enable|disable|wifi-ssh <on|off>|wifi-ssh-enabled|temp-port <open|close> <port>]" >&2
+    exit 2
+    ;;
+esac

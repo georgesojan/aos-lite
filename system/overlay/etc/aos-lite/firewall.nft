@@ -1,0 +1,54 @@
+#!/usr/sbin/nft -f
+# AOS Lite default-deny inbound firewall.
+# Owns only table inet aos_lite so Tailscale, Docker, or custom user tables stay untouched.
+# SSH (TCP 22) and Orchard USB DHCP (UDP 67-68) are allowed on usb* interfaces by default;
+# Wi-Fi SSH is opt-in via `omarchy-firewall wifi-ssh on` (Settings > Security > Remote Access).
+
+table inet aos_lite
+delete table inet aos_lite
+
+table inet aos_lite {
+  chain input {
+    type filter hook input priority filter; policy drop;
+
+    # Loopback and established/related connections.
+    iif "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+
+    # ICMPv4/ICMPv6 needed for neighbor discovery, path MTU, and basic reachability.
+    ip protocol icmp icmp type {
+      destination-unreachable,
+      time-exceeded,
+      parameter-problem,
+      echo-request
+    } limit rate 10/second accept
+
+    ip6 nexthdr icmpv6 icmpv6 type {
+      destination-unreachable,
+      packet-too-big,
+      time-exceeded,
+      parameter-problem,
+      echo-request,
+      nd-router-advert,
+      nd-neighbor-solicit,
+      nd-neighbor-advert
+    } accept
+
+    # DHCP client replies on Wi-Fi / wired / USB networks.
+    udp sport 67 udp dport 68 accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+
+    # Orchard USB gadget access: key-only Dropbear SSH and BusyBox DHCP server.
+    iifname "usb*" tcp dport 22 accept
+    iifname "usb*" udp dport { 67, 68 } accept
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority filter; policy accept;
+  }
+}

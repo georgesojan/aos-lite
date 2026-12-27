@@ -1,0 +1,4 @@
+# AOS Lite: Apple NVMe / ANS flash storage tuning (64-bit iPads & iPhones).
+# Apple NVMe handles command queuing in hardware; skipping software I/O scheduling,
+# entropy bookkeeping, and per-I/O stats cuts CPU overhead and speeds up app launches.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="none", ATTR{queue/read_ahead_kb}="256", ATTR{queue/add_random}="0", ATTR{queue/iostats}="0"

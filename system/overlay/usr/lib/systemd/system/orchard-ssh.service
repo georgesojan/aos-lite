@@ -1,0 +1,18 @@
+[Unit]
+Description=SSH (keys only; restricted to USB by aos-firewall unless Wi-Fi SSH is enabled)
+Wants=aos-firewall.service
+After=local-fs.target aos-firewall.service
+StartLimitIntervalSec=0
+
+[Service]
+# -R: host keys generated on first boot into /etc/dropbear and kept.
+# -s -g: no password logins. -W: a 4 MiB window keeps the USB link full.
+# -p 0.0.0.0:22 -p [::]:22: wildcard bind survives delayed usb0 connect/reconnect;
+# aos-firewall.service drops port 22 on non-USB interfaces by default.
+ExecStartPre=/usr/bin/install -d -m 700 /etc/dropbear
+ExecStart=/usr/bin/dropbear -F -E -R -s -g -W 4194304 -p 0.0.0.0:22 -p [::]:22 -P /run/dropbear.pid
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
