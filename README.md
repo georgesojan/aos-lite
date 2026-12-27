@@ -2,6 +2,14 @@
 
 A lightweight, touch-polished Linux desktop for Apple A-series iPads, iPhones and iPods. Built on Arch Linux ARM and Orchard Linux, tuned for low-RAM efficiency, responsive touch interaction, **AOS Hub** (`aos-hub`) with **Omni Recover Pro** (`aos-recover`) & **Easy Linux App Installer** (`aos-app-install`), true touch split-screen multitasking on every A5–A13 board (`aos-tile`), cross-platform local Wi-Fi file drop (`aos-drop`), system-wide AdGuard/Quad9 ad-blocking DNS (`omarchy-dns`), USB-only SSH firewall defaults (`aos-firewall`), encrypted Private Vault (`aos-vault`), SHA-256 backups (`aos-backup`), 12-point hardware self-test (`aos-doctor`), and real battery health/cycle transparency (`aos-health`).
 
+## UI Preview *(concept mockups)*
+
+| Home Screen & Control Center | AOS Hub · Overview |
+|---|---|
+| ![AOS Lite Home Screen & Control Center concept mockup on iPad 6](docs/screenshots/aos-lite-home-mockup.jpg) | ![AOS Hub Overview concept mockup on iPad 6](docs/screenshots/aos-lite-hub-mockup.jpg) |
+
+*Note: Images above are concept UI mockups styled after AOS Lite on iPad 6 (`j71b`), not photos captured from live hardware.*
+
 <!-- supported:start -->
 
 **For the whole Apple A-series platform, A5 to A13.** Installs confirmed on A7, A8, A8X, A9, A9X, A10, A10X, A11 and A12.
