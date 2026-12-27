@@ -1,6 +1,6 @@
 # AOS Lite
 
-A lightweight, touch-polished Linux desktop for Apple A-series iPads, iPhones and iPods. Built on Arch Linux ARM, Orchard Linux, and [Omarchy](https://omarchy.org/), tuned for low-RAM efficiency, responsive touch interaction, **AOS Hub** (`aos-hub`) with **Omni Recover Pro** (`aos-recover`) & **Easy Linux App Installer** (`aos-app-install`), true touch split-screen multitasking on every A5–A13 board (`aos-tile`), cross-platform local Wi-Fi file drop (`aos-drop`), system-wide AdGuard/Quad9 ad-blocking DNS (`omarchy-dns`), USB-only SSH firewall defaults (`aos-firewall`), encrypted Private Vault (`aos-vault`), SHA-256 backups (`aos-backup`), 12-point hardware self-test (`aos-doctor`), and real battery health/cycle transparency (`aos-health`).
+A lightweight, touch-polished Linux desktop for Apple A-series iPads, iPhones and iPods. Built on Arch Linux ARM and Orchard Linux, tuned for low-RAM efficiency, responsive touch interaction, **AOS Hub** (`aos-hub`) with **Omni Recover Pro** (`aos-recover`) & **Easy Linux App Installer** (`aos-app-install`), true touch split-screen multitasking on every A5–A13 board (`aos-tile`), cross-platform local Wi-Fi file drop (`aos-drop`), system-wide AdGuard/Quad9 ad-blocking DNS (`omarchy-dns`), USB-only SSH firewall defaults (`aos-firewall`), encrypted Private Vault (`aos-vault`), SHA-256 backups (`aos-backup`), 12-point hardware self-test (`aos-doctor`), and real battery health/cycle transparency (`aos-health`).
 
 <!-- supported:start -->
 
@@ -13,11 +13,6 @@ A lightweight, touch-polished Linux desktop for Apple A-series iPads, iPhones an
 <!-- supported:end -->
 
 Every device and feature: [Does my device work?](https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md#does-my-device-work)
-
-> [!TIP]
-> <a href="https://buymeacoffee.com/henrikklee"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="40"></a>
->
-> ☕ The orchard doesn't grow itself: AI, test devices and domains add up. If Orchard Linux is useful to you, [buy me a coffee](https://buymeacoffee.com/henrikklee).
 
 ## Easy Install (AOS Lite — iPad 6 & All Supported Devices)
 
