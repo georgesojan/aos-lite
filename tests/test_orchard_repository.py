@@ -28,9 +28,9 @@ Include = /etc/pacman.d/mirrorlist
 Include = /etc/pacman.d/mirrorlist
 '''
 ORCHARD = {'aarch64': ['wlroots0.20', 'labwc', 'omafox', 'omactivity', 'folio-touch', 'omaweb', 'wpewebkit', 'wgpu-native', 'omacam', 'yay', 'mesa',
-                       'libva-v4l2-request', 'avd-fw', 'libqmi', 'qt6-declarative', 'cellular-intel', 'orchard-keyring'],
-           'armv7h': ['wlroots0.20', 'labwc', 'omafox', 'omactivity', 'folio-touch', 'omaweb', 'wpewebkit', 'omacam', 'yay', 'mesa', 'libqmi', 'qt6-declarative', 'omacalc',
-                      'omarchy-speedtest', 'qtengine', 'orchard-keyring']}
+                       'libva-v4l2-request', 'avd-fw', 'libqmi', 'qt6-declarative', 'cellular-intel', 'libinput', 'fix-cortex-a53-843419', 'orchard-keyring'],
+           'armv7h': ['wlroots0.20', 'labwc', 'omafox', 'omactivity', 'folio-touch', 'omaweb', 'wpewebkit', 'omacam', 'yay', 'mesa', 'libqmi', 'qt6-declarative',
+                      'libinput', 'omacalc', 'omarchy-speedtest', 'qtengine', 'orchard-keyring']}
 
 
 def section(start, end):
@@ -130,10 +130,12 @@ class Installation(unittest.TestCase):
         block = section('for name in "${orchard_packages[@]}"; do\n  [[ " ${requested[*]} "', 'useradd --root')
         block = block.replace('"$project/system/pacman-download"', 'pacman download').replace(
             'repositories "$root/etc/pacman.conf" "$root/etc/pacman.conf"', 'echo repositories >> "$LOG"')
-        # The edge channel's pacman.conf edit: Repositories.image covers it.
-        start = block.index('"$project/system/overlay/usr/lib/omarchy-a/channel-repository" edge')
-        end = 'rm "$root/etc/pacman.conf.new"\n'
-        block = block[:start] + block[block.index(end, start) + len(end):]
+        # The edge channel's pacman.conf edit (absent when default is stable): Repositories.image covers it.
+        edge_marker = '"$project/system/overlay/usr/lib/omarchy-a/channel-repository" edge'
+        if edge_marker in block:
+            start = block.index(edge_marker)
+            end = 'rm "$root/etc/pacman.conf.new"\n'
+            block = block[:start] + block[block.index(end, start) + len(end):]
         packages = section('mapfile -t orchard_packages', '# Install signed packages into a clean target')
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'calls'
@@ -160,7 +162,7 @@ class Installation(unittest.TestCase):
         code, calls, error = self.install('aarch64')
         self.assertEqual(code, 0, error)
         # labwc is asked for once.
-        wanted = 'base labwc wlroots0.20 omafox omactivity folio-touch omaweb wpewebkit wgpu-native omacam yay mesa libva-v4l2-request avd-fw libqmi qt6-declarative cellular-intel orchard-keyring omarchy-a'
+        wanted = 'base labwc wlroots0.20 omafox omactivity folio-touch omaweb wpewebkit wgpu-native omacam yay mesa libva-v4l2-request avd-fw libqmi qt6-declarative cellular-intel libinput fix-cortex-a53-843419 orchard-keyring omarchy-a'
         self.assertEqual(calls[:3], [f'download -Sy --noconfirm {wanted}',
                                      f'-S --print --print-format %r/%n {wanted}', f'-S --noconfirm {wanted}'])
         self.assertEqual(calls[3], 'repositories')
@@ -174,7 +176,7 @@ class Installation(unittest.TestCase):
     def test_armv7_takes_files_omacalc_and_mesa_from_ours(self):
         code, calls, error = self.install('armv7h')
         self.assertEqual(code, 0, error)
-        wanted = ('base labwc wlroots0.20 omafox omactivity folio-touch omaweb wpewebkit omacam yay mesa libqmi qt6-declarative omacalc '
+        wanted = ('base labwc wlroots0.20 omafox omactivity folio-touch omaweb wpewebkit omacam yay mesa libqmi qt6-declarative libinput omacalc '
                   'omarchy-speedtest qtengine orchard-keyring omarchy-a')
         self.assertEqual(calls[:5], [f'download -Sy --noconfirm {wanted}', f'-S --print --print-format %r/%n {wanted}',
                                      f'-S --noconfirm {wanted}', 'repositories', '-Dk'])

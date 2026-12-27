@@ -40,6 +40,9 @@ libqmi
 qt6-declarative
 # The Intel cellular service targets arm64 phones and requires local provisioning.
 cellular-intel aarch64
+# Orchard's libinput fork (both arches) and Cortex-A53 erratum 843419 workaround (arm64).
+libinput
+fix-cortex-a53-843419 aarch64
 # Omacalc: upstream Omarchy publishes it for aarch64 only; the Orchard repository has ARMv7's.
 omacalc armv7h
 # The Network Speed Test's client (/usr/lib/omarchy/speedtest), which ARMv7's omarchy-a
