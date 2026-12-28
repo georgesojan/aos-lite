@@ -133,6 +133,11 @@ case "${1:-apply}" in
       [[ -e $WIFI_SSH_FLAG ]] && echo "ssh: usb + wi-fi" || echo "ssh: usb-only"
       exit 0
     fi
+    if command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP'; then
+      echo "active (iptables)"
+      [[ -e $WIFI_SSH_FLAG ]] && echo "ssh: usb + wi-fi" || echo "ssh: usb-only"
+      exit 0
+    fi
     echo "inactive"
     [[ -e $WIFI_SSH_FLAG ]] && echo "ssh: usb + wi-fi" || echo "ssh: usb-only"
     exit 1

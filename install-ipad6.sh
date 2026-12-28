@@ -10,32 +10,43 @@ DEFAULT_VERSION="${OMARCHY_A_VERSION:-0.6.2}"
 
 download_and_run_script() {
   local url=$1 label=${2:-installer}
-  local tmp expected actual ans
+  local tmp expected actual ans rc=0
   tmp=$(mktemp -t aos-lite-install.XXXXXX.sh)
-  trap 'rm -f -- "${tmp:-}"' RETURN
   echo "Downloading $label from $url..."
-  curl -fsSL "$url" -o "$tmp"
+  if ! curl -fsSL "$url" -o "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
   if [[ ! -s $tmp ]] || ! head -n1 "$tmp" | grep -q '^#!'; then
     echo "ERROR: Downloaded $label is empty or not a shell script." >&2
+    rm -f -- "$tmp"
     exit 1
   fi
   actual=$(sha256sum "$tmp" | awk '{print $1}')
   if expected=$(curl -fsSL "$url.sha256" 2>/dev/null | awk '{print tolower($1)}') && [[ -n $expected ]]; then
     if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
       echo "ERROR: Invalid install.sh.sha256 format." >&2
+      rm -f -- "$tmp"
       exit 1
     fi
     if [[ $actual != "$expected" ]]; then
       echo "ERROR: SHA-256 mismatch for $label! Expected $expected, got $actual." >&2
+      rm -f -- "$tmp"
       exit 1
     fi
     echo "SHA-256 verified: $actual"
   else
     echo "WARNING: No install.sh.sha256 published for $label. Downloaded SHA-256: $actual" >&2
     read -r -p "Run downloaded $label script? [y/N]: " ans
-    [[ ${ans,,} == y || ${ans,,} == yes ]] || { echo "Cancelled."; exit 1; }
+    if [[ ${ans,,} != y && ${ans,,} != yes ]]; then
+      echo "Cancelled."
+      rm -f -- "$tmp"
+      exit 1
+    fi
   fi
-  sh "$tmp"
+  sh "$tmp" || rc=$?
+  rm -f -- "$tmp"
+  return "$rc"
 }
 
 ensure_orchard() {
@@ -97,11 +108,16 @@ do_launch() {
 
 do_from_github() {
   local repo=${1:-} tag=${2:-v0.6.2}
-  [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || {
+  [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* ]] || {
     echo "Usage: $0 --from-github <username/repo> [tag]" >&2
     exit 2
   }
-  [[ $tag =~ ^[A-Za-z0-9._-]+$ ]] || {
+  local owner=${repo%%/*} name=${repo##*/}
+  [[ $owner != "." && $name != "." ]] || {
+    echo "Invalid repo name: $repo" >&2
+    exit 2
+  }
+  [[ $tag =~ ^[A-Za-z0-9._-]+$ && $tag != "." && $tag != *..* ]] || {
     echo "Invalid release tag: $tag" >&2
     exit 2
   }

@@ -117,23 +117,30 @@ function Run-WslInstall {
         return
     }
     $slug = Read-Host "Enter your GitHub repo (YOURNAME/aos-lite)"
-    if ($slug -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
+    if ($slug -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $slug -like '*..*' -or $slug -match '^(\./|.*/\.$)') {
         Write-Host "Invalid repo format. Expected: username/reponame" -ForegroundColor Red
         return
     }
     $tag = Read-Host "Release tag [v0.6.2] (or type 'dev' for latest main build)"
     if ([string]::IsNullOrWhiteSpace($tag)) { $tag = 'v0.6.2' }
-    if ($tag -notmatch '^[A-Za-z0-9._-]+$') {
+    if ($tag -notmatch '^[A-Za-z0-9._-]+$' -or $tag -eq '.' -or $tag -like '*..*') {
         Write-Host "Invalid tag name." -ForegroundColor Red
         return
     }
     $url = "https://github.com/$slug/releases/download/$tag/install.sh"
     Write-Host "Downloading AOS Lite installer inside WSL from: $url" -ForegroundColor Cyan
-    $wslCmd = @'
+    $wslScript = @'
+#!/usr/bin/env bash
+set -u
 tmp=$(mktemp -t aos-lite-install.XXXXXX.sh)
-trap 'rm -f -- "$tmp"' EXIT
+cleanup() { rm -f -- "$tmp"; }
+trap cleanup EXIT
 url="$1"
 curl -fsSL "$url" -o "$tmp" || exit 1
+if [ ! -s "$tmp" ] || ! head -n1 "$tmp" | grep -q '^#!'; then
+  echo "ERROR: Downloaded install.sh is empty or not a shell script." >&2
+  exit 1
+fi
 actual=$(sha256sum "$tmp" | awk '{print $1}')
 if exp=$(curl -fsSL "$url.sha256" 2>/dev/null | awk '{print tolower($1)}') && [ -n "$exp" ]; then
   if ! echo "$exp" | grep -Eq '^[0-9a-f]{64}$'; then
@@ -152,7 +159,16 @@ else
 fi
 sh "$tmp"
 '@
-    wsl -- bash -lc $wslCmd -- $url
+    $tmpWin = [IO.Path]::Combine([IO.Path]::GetTempPath(), "aos-lite-wsl-" + [guid]::NewGuid().ToString("N") + ".sh")
+    [IO.File]::WriteAllText($tmpWin, ($wslScript -replace "`r`n", "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        $drive = $tmpWin.Substring(0, 1).ToLower()
+        $rest = ($tmpWin.Substring(3) -replace '\\', '/')
+        $wslPath = "/mnt/$drive/$rest"
+        wsl -- bash "$wslPath" "$url"
+    } finally {
+        Remove-Item -LiteralPath $tmpWin -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Launch-InstalledAosLite {
@@ -167,16 +183,17 @@ function Launch-InstalledAosLite {
 
 function Run-PreflightCheck {
     Write-Host "Running AOS Lite pre-flight verification..." -ForegroundColor Cyan
-    if (-not (Test-Path (Join-Path $RepoRoot 'orchard.local.toml'))) {
-        Write-Host "[WARN] orchard.local.toml missing — creating default for iPad 6 (j71b)" -ForegroundColor Yellow
-        "device = `"j71b`"`n" | Set-Content -NoNewline -Encoding UTF8 (Join-Path $RepoRoot 'orchard.local.toml')
+    $cfgPath = Join-Path $RepoRoot 'orchard.local.toml'
+    if (-not (Test-Path $cfgPath)) {
+        Write-Host "[WARN] orchard.local.toml missing - creating default for iPad 6 (j71b)" -ForegroundColor Yellow
+        [IO.File]::WriteAllText($cfgPath, "device = `"j71b`"`n", (New-Object System.Text.UTF8Encoding($false)))
     } else {
         Write-Host "[OK] orchard.local.toml found (iPad 6 target)" -ForegroundColor Green
     }
     if (Test-Tool 'python') {
         python -m unittest tests.test_aos_lite
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "[OK] All AOS Lite tests passed — ready to build!" -ForegroundColor Green
+            Write-Host "[OK] All AOS Lite tests passed - ready to build!" -ForegroundColor Green
         } else {
             Write-Host "[FAIL] AOS Lite tests reported an error." -ForegroundColor Red
         }

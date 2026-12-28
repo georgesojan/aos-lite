@@ -2,7 +2,7 @@
 # AOS Lite default-deny inbound firewall.
 # Owns only table inet aos_lite so Tailscale, Docker, or custom user tables stay untouched.
 # SSH (TCP 22) and Orchard USB DHCP (UDP 67-68) are allowed on usb* interfaces by default;
-# Wi-Fi SSH is opt-in via `omarchy-firewall wifi-ssh on` (Settings > Security > Remote Access).
+# Wi-Fi SSH is opt-in via `aos-firewall wifi-ssh on` (Settings > Security > Remote Access).
 
 table inet aos_lite
 delete table inet aos_lite

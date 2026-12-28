@@ -47,6 +47,11 @@ Item {
     for (var i = 0; i < root.groups.length; i++) sum += (root.groups[i].rows ? root.groups[i].rows.length : 0)
     return sum
   }
+  readonly property int filteredGroupCount: {
+    var count = 0
+    for (var i = 0; i < root.groups.length; i++) if (root.groupMatchesFilter(root.groups[i])) count++
+    return count
+  }
   function groupCategory(group) {
     if (!group) return "apps"
     var rows = group.rows || []
@@ -214,6 +219,7 @@ Item {
     root.clearOthers()
     // Stacks open closed again, and the list starts at the top.
     root.openGroups = ({})
+    root.activeFilter = "all"
     root.markAllSeen()
     if (!wifiSshReadProc.running) wifiSshReadProc.running = true
     scroller.contentY = 0
@@ -715,7 +721,7 @@ Item {
                 HeaderButton {
                   label: root.focusOn ? "Focus: ON" : "Focus: OFF"
                   enabled: !!root.service
-                  focused: root.focusOn
+                  active: root.focusOn
                   onActivated: root.toggleFocus()
                 }
                 HeaderButton {
@@ -766,12 +772,14 @@ Item {
             }
 
             Text {
-              visible: root.groups.length === 0
+              visible: root.filteredGroupCount === 0
               width: parent.width
               topPadding: Style.space(24)
               horizontalAlignment: Text.AlignHCenter
               textFormat: Text.PlainText
-              text: I18n.t("notificationCenter.empty")
+              text: root.activeFilter === "all"
+                ? I18n.t("notificationCenter.empty")
+                : ("No " + root.activeFilter + " notifications")
               color: root.dim
               font.family: Style.font.family
               font.pixelSize: Style.font.subtitle
@@ -986,6 +994,8 @@ Item {
       anchors.margins: Style.space(10)
       spacing: Style.space(2)
       Text {
+        width: parent.width
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: "System"
         color: root.dim
@@ -993,6 +1003,8 @@ Item {
         font.pixelSize: Style.font.caption
       }
       Text {
+        width: parent.width
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: root.wifiSshOn ? "Wi-Fi SSH" : "USB-SSH"
         color: root.wifiSshOn ? root.tabletAmber : root.tabletGreen
@@ -1001,6 +1013,8 @@ Item {
         font.bold: true
       }
       Text {
+        width: parent.width
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: root.wifiSshOn ? "LAN exposed" : "Firewall active"
         color: root.dim
@@ -1072,7 +1086,9 @@ Item {
     // From the texts' full widths, not the shortened ones it lays out.
     implicitWidth: weatherIcon.implicitWidth + Style.space(12)
       + Math.max(tempLine.implicitWidth, detailLine.implicitWidth) + Style.space(28)
-    height: weatherRow.implicitHeight + Style.space(20)
+    implicitHeight: weatherRow.implicitHeight + Style.space(20)
+    height: implicitHeight
+    radius: Style.space(16)
     color: root.cardFill
     border.width: root.hairline
     border.color: root.outline
@@ -1126,12 +1142,14 @@ Item {
     id: button
     property string label: ""
     property bool focused: false
+    property bool active: false
     signal activated()
     width: buttonLabel.implicitWidth + Style.space(20)
     height: Style.space(30)
-    color: "transparent"
-    border.width: root.hairline
-    border.color: root.outline
+    radius: height / 2
+    color: button.active ? root.tabletAmber : "transparent"
+    border.width: button.active ? Math.max(1, root.hairline) : root.hairline
+    border.color: button.active ? root.tabletAmber : root.outline
     opacity: enabled ? 1 : 0.45
     onFocusedChanged: if (focused) root.showItem(button)
     FocusRing { visible: button.focused }
@@ -1141,9 +1159,10 @@ Item {
       anchors.centerIn: parent
       textFormat: Text.PlainText
       text: button.label
-      color: root.text
+      color: button.active ? "#11161f" : root.text
       font.family: Style.font.family
       font.pixelSize: Style.font.body
+      font.bold: button.active
     }
     MouseArea {
       id: buttonArea

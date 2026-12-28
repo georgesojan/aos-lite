@@ -963,7 +963,14 @@ def run_tk_gui() -> int:
             lk.pack(fill="x", padx=18, pady=(4, 4))
             tk.Button(lk, text="DFU Mode Guide", command=self.dfu_guide, bg=CARD_ALT, fg=TEXT, relief="flat", padx=12, pady=5).pack(side="left", padx=(0, 8))
             tk.Button(lk, text="Open GitHub Release", command=self.open_rel, bg=CARD_ALT, fg=TEXT, relief="flat", padx=12, pady=5).pack(side="left", padx=(0, 8))
-            tk.Button(lk, text="Add to App Menu", command=lambda: self.log_q.put(f"[menu] {install_desktop_menu_entry()}"), bg=CARD_ALT, fg=TEXT, relief="flat", padx=12, pady=5).pack(side="left")
+            def _add_menu_tk() -> None:
+                try:
+                    out = install_desktop_menu_entry()
+                    self.log_q.put(f"[menu] {out}")
+                except Exception as exc:
+                    messagebox.showerror("Menu Shortcut Error", str(exc))
+
+            tk.Button(lk, text="Add to App Menu", command=_add_menu_tk, bg=CARD_ALT, fg=TEXT, relief="flat", padx=12, pady=5).pack(side="left")
 
             lf = tk.Frame(root, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
             lf.pack(fill="both", expand=True, padx=18, pady=(2, 14))

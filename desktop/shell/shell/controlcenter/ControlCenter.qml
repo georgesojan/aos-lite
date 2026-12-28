@@ -54,6 +54,7 @@ Item {
   property bool wifiSshOn: false
   property bool adguardOn: false
   property string dnsMode: ""
+  property string pendingDnsTarget: ""
 
   // ------------------------------------------------------------ state
 
@@ -267,6 +268,7 @@ Item {
   function toggleAdGuard() {
     if (dnsSetProc.running) return
     var next = root.adguardOn ? "DHCP" : "AdGuard"
+    root.pendingDnsTarget = next
     dnsSetProc.command = [omarchy("omarchy-dns"), next]
     dnsSetProc.running = true
   }
@@ -288,7 +290,17 @@ Item {
   }
   Process {
     id: dnsSetProc
-    onExited: { if (!dnsReadProc.running) dnsReadProc.running = true }
+    onExited: function(code) {
+      if (code !== 0 && root.pendingDnsTarget !== "") {
+        var target = root.pendingDnsTarget
+        root.pendingDnsTarget = ""
+        root.close()
+        run(["omarchy-launch-floating-terminal-with-presentation", "omarchy-dns " + target])
+        return
+      }
+      root.pendingDnsTarget = ""
+      if (!dnsReadProc.running) dnsReadProc.running = true
+    }
   }
   function toggleMic() {
     if (UntypedInput.active) { if (UntypedInput.known) UntypedInput.setMuted(!UntypedInput.muted) }
@@ -1455,6 +1467,7 @@ Item {
     readonly property color ink: inkColor.a > 0 ? inkColor : (on && available ? root.onText : root.text)
     Column {
       anchors.centerIn: parent
+      width: toggle.width - Style.space(8)
       spacing: Style.space(4)
       Text {
         anchors.horizontalCenter: parent.horizontalCenter
@@ -1464,7 +1477,9 @@ Item {
         font.pixelSize: Style.font.iconLarge
       }
       Text {
-        anchors.horizontalCenter: parent.horizontalCenter
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
         textFormat: Text.PlainText
         text: toggle.label
         color: toggle.ink
@@ -1573,8 +1588,11 @@ Item {
       elide: Text.ElideRight
       textFormat: Text.PlainText
       text: slider.note
-      // Dark on the fill, light beside it, as the arrow.
-      color: !slider.vertical && (x + width / 2) / slider.width < slider.value ? Commons.Color.background : root.text
+      // Dark on the fill, light beside it (both horizontal and vertical sliders).
+      color: (slider.vertical
+        ? (1 - (y + height / 2) / Math.max(1, slider.height)) < slider.value
+        : (x + width / 2) / Math.max(1, slider.width) < slider.value)
+        ? Commons.Color.background : root.text
       opacity: 0.7
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
