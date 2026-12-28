@@ -627,7 +627,7 @@ Item {
           radius: Style.space(22)
           color: Util.alpha(Commons.Color.popups.background, 0.78)
           border.width: Math.max(1, Style.space(1))
-          border.color: Util.alpha(Commons.Color.foreground, 0.18)
+          border.color: Commons.Color.popups.border
         }
 
         Item {

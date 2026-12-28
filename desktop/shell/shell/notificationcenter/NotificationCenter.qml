@@ -37,8 +37,9 @@ Item {
     var c = Commons.Color.notifications.background
     return Qt.rgba(c.r, c.g, c.b, root.gpu ? 0.86 : 1.0)
   }
-  readonly property color tabletGreen: "#98d66b"
-  readonly property color tabletAmber: "#f0a43b"
+  readonly property color tabletGreen: Commons.Color.accent
+  readonly property color tabletAmber: Commons.Color.yellow
+  readonly property color tabletInk: Commons.Color.background
   property string activeFilter: "all"
   property bool wifiSshOn: false
   readonly property bool focusOn: !!service && service.doNotDisturb === true
@@ -758,7 +759,7 @@ Item {
                     anchors.centerIn: parent
                     textFormat: Text.PlainText
                     text: parent.modelData.label
-                    color: parent.active ? "#11161f" : root.text
+                    color: parent.active ? root.tabletInk : root.text
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                     font.bold: parent.active
@@ -958,7 +959,7 @@ Item {
               anchors.horizontalCenter: parent.horizontalCenter
               textFormat: Text.PlainText
               text: dayCell.modelData.letter
-              color: dayCell.modelData.today ? "#11161f" : root.dim
+              color: dayCell.modelData.today ? root.tabletInk : root.dim
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: dayCell.modelData.today
@@ -967,7 +968,7 @@ Item {
               anchors.horizontalCenter: parent.horizontalCenter
               textFormat: Text.PlainText
               text: String(dayCell.modelData.day)
-              color: dayCell.modelData.today ? "#11161f" : root.text
+              color: dayCell.modelData.today ? root.tabletInk : root.text
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               font.bold: dayCell.modelData.today
@@ -1067,7 +1068,7 @@ Item {
         Text {
           anchors.centerIn: parent
           text: root.mediaPlaying ? "󰏤" : "󰐊"
-          color: root.mediaPlaying ? "#11161f" : root.text
+          color: root.mediaPlaying ? root.tabletInk : root.text
           font.family: Style.font.family
           font.pixelSize: Style.font.body
         }
@@ -1159,7 +1160,7 @@ Item {
       anchors.centerIn: parent
       textFormat: Text.PlainText
       text: button.label
-      color: button.active ? "#11161f" : root.text
+      color: button.active ? root.tabletInk : root.text
       font.family: Style.font.family
       font.pixelSize: Style.font.body
       font.bold: button.active

@@ -185,12 +185,24 @@ class TouchAndControlCenterPolish(unittest.TestCase):
         self.assertLess(cc.index('focusKey: "wifi"'), cc.index('focusKey: "rotation"'))
         self.assertIn('vertical: true', cc)
 
-        # AOS Tablet theme and redesigned Notification Center ship intact.
+        # AOS Tablet and AOS HUD themes ship intact with matching keys and dynamic shell accents.
         theme_dir = PROJECT / 'desktop/shell/themes/aos-tablet'
-        self.assertTrue((theme_dir / 'colors.toml').is_file())
-        self.assertTrue((theme_dir / 'shell.toml').is_file())
-        self.assertIn('themes/aos-tablet', (PROJECT / 'desktop/install-tree').read_text(encoding='utf-8'))
+        hud_dir = PROJECT / 'desktop/shell/themes/aos-hud'
+        install_tree = (PROJECT / 'desktop/install-tree').read_text(encoding='utf-8')
+        for td, name in ((theme_dir, 'aos-tablet'), (hud_dir, 'aos-hud')):
+            self.assertTrue((td / 'colors.toml').is_file())
+            self.assertTrue((td / 'shell.toml').is_file())
+            self.assertIn(f'themes/{name}', install_tree)
+        self.assertTrue((hud_dir / 'backgrounds/0-aos-hud.png').is_file())
+        def keys_of(path):
+            return sorted(line.split('=', 1)[0].strip() for line in path.read_text(encoding='utf-8').splitlines()
+                          if '=' in line and not line.lstrip().startswith('#'))
+        self.assertEqual(keys_of(hud_dir / 'colors.toml'), keys_of(theme_dir / 'colors.toml'))
+        self.assertEqual(keys_of(hud_dir / 'shell.toml'), keys_of(theme_dir / 'shell.toml'))
+        self.assertIn('tabletGreen: Commons.Color.accent', cc)
         nc = (SHELL / 'notificationcenter/NotificationCenter.qml').read_text(encoding='utf-8')
+        self.assertIn('tabletGreen: Commons.Color.accent', nc)
+        self.assertIn('tabletInk: Commons.Color.background', nc)
         for token in ('component WeekStrip:', 'component SecurityDigestCard:', 'component MediaMiniCard:',
                       'activeFilter', 'toggleFocus()', 'root.openCalendar()'):
             self.assertIn(token, nc)
@@ -199,8 +211,10 @@ class TouchAndControlCenterPolish(unittest.TestCase):
         lock_view = (SHELL / 'plugins/lock/LockView.qml').read_text(encoding='utf-8')
         self.assertIn('AOS Tablet frosted circular glass keypad button', lock_view)
         self.assertIn('color: filled ? Commons.Color.accent', lock_view)
+        self.assertIn('Commons.Color.lock.border', lock_view)
         home_qml = (SHELL / 'plugins/home/Home.qml').read_text(encoding='utf-8')
         self.assertIn('Frosted dark-glass floating dock pill backdrop', home_qml)
+        self.assertIn('border.color: Commons.Color.popups.border', home_qml)
         shell_json = json.loads((PROJECT / 'desktop/shell/config/omarchy/shell.json').read_text(encoding='utf-8'))
         self.assertEqual(shell_json['bar']['background'], 'glassy')
 

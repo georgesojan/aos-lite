@@ -107,6 +107,10 @@ cp -RP "$upstream/themes" "$omarchy/themes"
 put "$shell/themes/aos-tablet/colors.toml" "$omarchy/themes/aos-tablet/colors.toml"
 put "$shell/themes/aos-tablet/shell.toml" "$omarchy/themes/aos-tablet/shell.toml"
 put "$shell/assets/0-liftoff-ipad-1536x2048.webp" "$omarchy/themes/aos-tablet/backgrounds/0-aos-tablet.webp"
+# AOS HUD: translucent deep-navy glass & electric cyan HUD theme matching AOS Linux.
+put "$shell/themes/aos-hud/colors.toml" "$omarchy/themes/aos-hud/colors.toml"
+put "$shell/themes/aos-hud/shell.toml" "$omarchy/themes/aos-hud/shell.toml"
+put "$shell/themes/aos-hud/backgrounds/0-aos-hud.png" "$omarchy/themes/aos-hud/backgrounds/0-aos-hud.png"
 # Upstream's app icon sets (Papercraft, the default; Arcade; Original).
 cp -RP "$upstream/icons" "$omarchy/icons"
 # Upstream's glassy-bar toggle: labwc never reads it, but omarchy-bar puts it

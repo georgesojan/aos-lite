@@ -277,6 +277,8 @@
   "controlCenter.splitView": "Split View",
   "controlCenter.more": "More ▾",
   "controlCenter.less": "Less ▴",
+  "controlCenter.update": "Software Update",
+  "controlCenter.updateHint": "Check & install AOS Lite updates",
   "controlCenter.signIn": "Sign in required",
   "controlCenter.wifi": "Wi-Fi",
   "controlCenter.windows": "Split View & Windows",

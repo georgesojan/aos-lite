@@ -492,7 +492,7 @@ Item {
                   visible: pinKey.modelData !== "" && !pinKey.backspaceKey
                   color: Util.alpha(Commons.Color.lock.text, pinMouse.pressed ? 0.24 : 0.09)
                   border.width: Math.max(1, Style.space(1))
-                  border.color: Util.alpha(Commons.Color.lock.text, pinMouse.pressed ? 0.35 : 0.16)
+                  border.color: Util.alpha(Commons.Color.lock.border, pinMouse.pressed ? 0.58 : 0.34)
                 }
                 Rectangle {
                   anchors.centerIn: parent

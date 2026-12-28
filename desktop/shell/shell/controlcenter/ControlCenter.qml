@@ -46,10 +46,10 @@ Item {
   readonly property color text: Commons.Color.popups.text
   readonly property color onFill: Commons.Color.accent
   readonly property color onText: Commons.Color.background
-  readonly property color tabletGreen: "#98d66b"
-  readonly property color tabletBlue: "#3b9eff"
-  readonly property color tabletAmber: "#f0a43b"
-  readonly property color tabletInk: "#11161f"
+  readonly property color tabletGreen: Commons.Color.accent
+  readonly property color tabletBlue: Commons.Color.blue
+  readonly property color tabletAmber: Commons.Color.yellow
+  readonly property color tabletInk: Commons.Color.background
   property bool showMore: false
   property bool wifiSshOn: false
   property bool adguardOn: false
@@ -264,6 +264,10 @@ Item {
   function openVault() {
     root.close()
     run(["omarchy-launch-floating-terminal-with-presentation", "aos-vault"])
+  }
+  function openSoftwareUpdate() {
+    root.close()
+    run(["omarchy-launch-floating-terminal-with-presentation", "omarchy-update"])
   }
   function toggleAdGuard() {
     if (dnsSetProc.running) return
@@ -1181,6 +1185,17 @@ Item {
                 onActivated: entry.act()
               }
             }
+          }
+          // Software Update quick action (opens terminal updater).
+          Tile {
+            width: content.width
+            height: Style.space(root.phone ? 48 : 44)
+            radius: Style.space(14)
+            glyph: "󰚰"
+            title: Commons.I18n.t("controlCenter.update", "Software Update")
+            subtitle: Commons.I18n.t("controlCenter.updateHint", "Check & install AOS Lite updates")
+            focusKey: "software-update"
+            onActivated: root.openSoftwareUpdate()
           }
         }
       }
