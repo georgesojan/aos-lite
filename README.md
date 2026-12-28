@@ -26,8 +26,9 @@ Every device and feature: [Does my device work?](https://github.com/OrchardLinux
 
 As with installing any system, back up anything on the device you want to keep and make sure **Find My / Activation Lock is OFF**. Apple's official USB-C to Lightning cable isn't supported; use a **USB-A to Lightning** cable or a **third-party USB-C to Lightning** cable.
 
-- **On Windows (easiest for iPad 6):** Double-click **`Install-AOS-Lite-iPad6.bat`** (runs [`install-ipad6-windows.ps1`](install-ipad6-windows.ps1)) to push a free GitHub Actions cloud build, set up WSL USB passthrough (`usbipd-win`), flash your iPad 6, or boot AOS Lite from DFU. Full walkthrough: [docs/ipad-6-install.md](docs/ipad-6-install.md).
-- **On Mac, Linux, or WSL:** Run **`./install-ipad6.sh`** (supports `--build`, `--test` RAM boot, `--install`, `--launch`, and `--from-github USER/REPO [TAG]`).
+- **On Windows (easiest for iPad 6):** Double-click **`Install-AOS-Lite-iPad6.bat`** (opens the graphical installer [`install-ipad6-gui.py`](install-ipad6-gui.py); pass `--cli` for [`install-ipad6-windows.ps1`](install-ipad6-windows.ps1)) to set up WSL USB passthrough (`usbipd-win`), flash your iPad 6, or boot AOS Lite from DFU. Full walkthrough: [docs/ipad-6-install.md](docs/ipad-6-install.md).
+- **On Linux (any distro — Ubuntu, Debian, Mint, Pop!_OS, Fedora, Arch, Manjaro, openSUSE, Alpine):** Run **`./Install-AOS-Lite-iPad6-Linux.sh`** (GUI with **GTK 3 → Tkinter → CLI** fallback) to auto-detect your distro, install `curl`/`usbutils` + Apple DFU `udev` rules for non-root flashing, set up Orchard CLI, flash AOS Lite, and boot from DFU. Add `--install-menu` to pin it to your desktop app menu.
+- **On Mac, Linux, or WSL (CLI):** Run **`./install-ipad6.sh`** (supports `--gui`, `--build`, `--test` RAM boot, `--install`, `--launch`, and `--from-github USER/REPO [TAG]`).
 - **Stock upstream Omarchy A (without your local AOS Lite customizations):** On Mac or Linux, run:
 
 ```sh

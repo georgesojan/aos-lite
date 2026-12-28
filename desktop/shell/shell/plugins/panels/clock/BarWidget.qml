@@ -75,6 +75,7 @@ BarWidget {
 
   function open() {
     panelLoader.active = true
+    root.injectPanel()
     if (panelLoader.item) panelLoader.item.open()
   }
 
@@ -84,6 +85,7 @@ BarWidget {
 
   function togglePanel() {
     panelLoader.active = true
+    root.injectPanel()
     if (panelLoader.item) panelLoader.item.toggle()
   }
 
@@ -180,9 +182,8 @@ BarWidget {
       if (b === Qt.RightButton) root.cycleFormat()
       // Orchard: the time zone is Settings' Date & Time.
       else if (b === Qt.MiddleButton) { if (root.bar) root.bar.run("omarchy-settings datetime") }
-      // Orchard: the date and time open the notification center (SHELL-SPEC,
-      // step 3); upstream's calendar panel stays where there is none.
-      else if (root.bar && root.bar.shell && root.bar.shell.notificationCenter) root.bar.shell.notificationCenter.togglePopup()
+      // AOS Lite: left-click / tap on the bar clock opens the Calendar popup
+      // (Notification Center remains accessible by swiping down from the top bar).
       else root.togglePanel()
     }
 

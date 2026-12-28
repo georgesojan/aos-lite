@@ -42,10 +42,18 @@ Item {
   readonly property int touchMin: Style.space(44)
   readonly property int gap: Style.space(8)
   readonly property int pad: Style.space(12)
-  readonly property int cardWidth: phone ? screenWidth : Style.space(356)
+  readonly property int cardWidth: phone ? screenWidth : Style.space(368)
   readonly property color text: Commons.Color.popups.text
   readonly property color onFill: Commons.Color.accent
   readonly property color onText: Commons.Color.background
+  readonly property color tabletGreen: "#98d66b"
+  readonly property color tabletBlue: "#3b9eff"
+  readonly property color tabletAmber: "#f0a43b"
+  readonly property color tabletInk: "#11161f"
+  property bool showMore: false
+  property bool wifiSshOn: false
+  property bool adguardOn: false
+  property string dnsMode: ""
 
   // ------------------------------------------------------------ state
 
@@ -247,6 +255,41 @@ Item {
   function openEmojis() { root.close(); run(["omarchy-shell", "shell", "toggle", "omarchy.emojis"]) }
   function openClipboard() { root.close(); run(["omarchy-shell", "shell", "summon", "omarchy.clipboard"]) }
   function takeScreenshot() { root.close(); screenshotDefer.restart() }
+  function toggleWifiSsh() {
+    root.close()
+    run(["omarchy-launch-floating-terminal-with-presentation",
+         root.wifiSshOn ? "aos-firewall wifi-ssh off" : "aos-firewall wifi-ssh on"])
+  }
+  function openVault() {
+    root.close()
+    run(["omarchy-launch-floating-terminal-with-presentation", "aos-vault"])
+  }
+  function toggleAdGuard() {
+    if (dnsSetProc.running) return
+    var next = root.adguardOn ? "DHCP" : "AdGuard"
+    dnsSetProc.command = [omarchy("omarchy-dns"), next]
+    dnsSetProc.running = true
+  }
+  Process {
+    id: wifiSshReadProc
+    command: ["aos-firewall", "wifi-ssh-enabled"]
+    onExited: function(code) { root.wifiSshOn = (code === 0) }
+  }
+  Process {
+    id: dnsReadProc
+    command: ["omarchy-dns"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var mode = String(text || "").trim()
+        root.dnsMode = mode
+        root.adguardOn = (mode === "AdGuard")
+      }
+    }
+  }
+  Process {
+    id: dnsSetProc
+    onExited: { if (!dnsReadProc.running) dnsReadProc.running = true }
+  }
   function toggleMic() {
     if (UntypedInput.active) { if (UntypedInput.known) UntypedInput.setMuted(!UntypedInput.muted) }
     else if (source && source.audio) source.audio.muted = !source.audio.muted
@@ -302,8 +345,6 @@ Item {
   readonly property var toggles: [
     { key: "mic", glyph: root.micMuted ? "󰍭" : "󰍬", label: Commons.I18n.t("controlCenter.mic"),
       on: !root.micMuted, enabled: root.micKnown, act: root.toggleMic },
-    { key: "rotation", glyph: "󰌾", label: Commons.I18n.t("controlCenter.rotation"),
-      on: rotation.locked, enabled: rotation.sensor, act: root.toggleRotation },
     { key: "awake", glyph: "", label: Commons.I18n.t("controlCenter.awake"),
       on: root.stayAwake, enabled: !!root.idleService, act: root.toggleAwake },
     { key: "keyboard", glyph: "󰌌", label: Commons.I18n.t("controlCenter.keyboard"),
@@ -369,10 +410,9 @@ Item {
       label: Commons.I18n.t("controlCenter.media"),
       on: root.mediaPlaying, enabled: true, page: "omarchy.media", act: root.toggleMedia }
   ]
-  // AOS Lite touch quick-actions: Airplane Mode, Emoji Picker, Clipboard History, Screenshot.
+  // AOS Lite touch quick-actions: Emoji Picker, Clipboard History, Screenshot
+  // (Rotation Lock and Airplane Mode live as full tiles right below Wi-Fi & Bluetooth).
   readonly property var quick: [
-    { key: "airplane", glyph: "󰀝", label: Commons.I18n.t("controlCenter.airplane", "Airplane"),
-      on: root.airplaneOn, enabled: true, act: root.toggleAirplane },
     { key: "emoji", glyph: "", label: Commons.I18n.t("controlCenter.emoji", "Emoji"),
       on: false, enabled: true, act: root.openEmojis },
     { key: "clipboard", glyph: "󰅇", label: Commons.I18n.t("controlCenter.clipboard", "Clipboard"),
@@ -441,6 +481,8 @@ Item {
   function prepare() {
     battery.refresh()
     airplaneState.reload()
+    if (!wifiSshReadProc.running) wifiSshReadProc.running = true
+    if (!dnsReadProc.running) dnsReadProc.running = true
     root.brightness = SessionStatus.brightness
     SessionStatus.refreshBrightness()
     root.focusKey = ""
@@ -516,7 +558,7 @@ Item {
     duration: root.gpu ? Style.duration(120) : 0
     easing.type: Easing.Bezier
     easing.bezierCurve: Style.easeOut
-    onFinished: if (!root.opened) { root.mapped = false; root.dropPage() }
+    onFinished: if (!root.opened) { root.mapped = false; root.showMore = false; root.dropPage() }
   }
 
   // A finger pulls it down from the top edge (the bar), or up to put it
@@ -601,7 +643,7 @@ Item {
         root.reveal = root.springTarget
         root.springVelocity = 0
         running = false
-        if (!root.opened) { root.mapped = false; root.dropPage() }
+        if (!root.opened) { root.mapped = false; root.showMore = false; root.dropPage() }
       }
     }
   }
@@ -777,11 +819,12 @@ Item {
       // comes in under the thumb.
       readonly property real follow: root.phone ? Style.space(12) + contentHeight : height
       clip: true
-      color: root.phone ? "transparent" : Commons.Color.popups.background
+      color: root.phone ? "transparent"
+        : Qt.rgba(Commons.Color.popups.background.r, Commons.Color.popups.background.g, Commons.Color.popups.background.b, root.gpu ? 0.86 : 1.0)
       // The bar's popups' own border (KeyboardPanel): the theme's spec.
       borderSpec: root.phone ? Border.none()
         : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-      radius: Style.cornerRadius
+      radius: Math.max(Style.cornerRadius, Style.space(24))
       // Its bottom edge is where the finger is: reveal is the finger's way
       // down as a share of the card's bottom. On the way it grows out of its
       // own top centre and fades in; the slide is what keeps the scaled bottom under the finger.
@@ -819,70 +862,246 @@ Item {
         width: parent.width - root.pad * 2
         spacing: root.gap
 
-        // Wi-Fi and Bluetooth.
+        // iPadOS-inspired frosted hero block: inner 2x2 circular-icon cluster
+        // (Wi-Fi | Bluetooth / Rotation Lock directly below Wi-Fi | Airplane)
+        // paired side-by-side with tall vertical Brightness & Volume capsule sliders.
         Row {
+          id: heroRow
+          readonly property real sliderW: Style.space(64)
+          readonly property real slidersBlockW: sliderW * 2 + root.gap
+          readonly property real clusterW: content.width - root.gap - slidersBlockW
+          readonly property real blockH: Style.space(root.phone ? 174 : 168)
+          width: content.width
           spacing: root.gap
-          Tile {
-            width: (content.width - root.gap) / 2
-            glyph: network.icon !== "" ? network.icon : "󰖪"
-            title: Commons.I18n.t("controlCenter.wifi")
-            subtitle: root.wifiSubtitle
-            on: network.wifiEnabled
-            focusKey: "wifi"
-            page: "omarchy.network"
-            onActivated: root.toggleWifi()
+
+          Rectangle {
+            width: heroRow.clusterW
+            height: heroRow.blockH
+            radius: Style.space(20)
+            color: Style.controlFill(false, false, root.text, Commons.Color.accent)
+            border.width: Math.max(1, Style.space(1))
+            border.color: Style.normalBorderColor
+
+            Grid {
+              anchors.fill: parent
+              anchors.margins: Style.space(10)
+              columns: 2
+              rowSpacing: Style.space(6)
+              columnSpacing: Style.space(6)
+
+              CircleTile {
+                width: (parent.width - Style.space(6)) / 2
+                height: (parent.height - Style.space(6)) / 2
+                glyph: network.icon !== "" ? network.icon : "󰖪"
+                label: Commons.I18n.t("controlCenter.wifi")
+                on: network.wifiEnabled
+                activeColor: root.tabletGreen
+                activeInk: root.tabletInk
+                focusKey: "wifi"
+                page: "omarchy.network"
+                onActivated: root.toggleWifi()
+              }
+              CircleTile {
+                width: (parent.width - Style.space(6)) / 2
+                height: (parent.height - Style.space(6)) / 2
+                glyph: bluetooth.icon !== "" ? bluetooth.icon : "󰂲"
+                label: Commons.I18n.t("controlCenter.bluetooth")
+                on: bluetooth.enabled
+                available: !!bluetooth.adapter
+                activeColor: root.tabletBlue
+                activeInk: "#ffffff"
+                focusKey: "bluetooth"
+                page: "omarchy.bluetooth"
+                onActivated: root.toggleBluetooth()
+              }
+              CircleTile {
+                width: (parent.width - Style.space(6)) / 2
+                height: (parent.height - Style.space(6)) / 2
+                glyph: rotation.locked ? "󰌾" : "󰑓"
+                label: Commons.I18n.t("controlCenter.rotation")
+                on: rotation.locked
+                available: rotation.sensor
+                activeColor: root.tabletAmber
+                activeInk: root.tabletInk
+                focusKey: "rotation"
+                onActivated: root.toggleRotation()
+              }
+              CircleTile {
+                width: (parent.width - Style.space(6)) / 2
+                height: (parent.height - Style.space(6)) / 2
+                glyph: "󰀝"
+                label: Commons.I18n.t("controlCenter.airplane", "Airplane")
+                on: root.airplaneOn
+                activeColor: root.tabletAmber
+                activeInk: root.tabletInk
+                focusKey: "airplane"
+                onActivated: root.toggleAirplane()
+              }
+            }
           }
-          Tile {
-            width: (content.width - root.gap) / 2
-            glyph: bluetooth.icon !== "" ? bluetooth.icon : "󰂲"
-            title: Commons.I18n.t("controlCenter.bluetooth")
-            subtitle: root.bluetoothSubtitle
-            on: bluetooth.enabled
-            available: !!bluetooth.adapter
-            focusKey: "bluetooth"
-            page: "omarchy.bluetooth"
-            onActivated: root.toggleBluetooth()
+
+          Row {
+            width: heroRow.slidersBlockW
+            spacing: root.gap
+            Slider {
+              width: heroRow.sliderW
+              height: heroRow.blockH
+              radius: Style.space(20)
+              vertical: true
+              glyph: "󰃞"
+              value: root.brightness < 0 ? 0 : root.brightness / 100
+              available: root.brightness >= 0
+              note: root.autoBrightness ? Commons.I18n.t("controlCenter.auto") : ""
+              pageArrow: false
+              focusKey: "brightness"
+              page: "omarchy.monitor"
+              onMoved: function(v) { root.setBrightness(v * 100) }
+              onLongPressed: root.openPage("omarchy.monitor")
+            }
+            Slider {
+              width: heroRow.sliderW
+              height: heroRow.blockH
+              radius: Style.space(20)
+              vertical: true
+              glyph: root.volume <= 0 || (root.sink && root.sink.audio && root.sink.audio.muted) ? "󰝟" : "󰕾"
+              value: root.volume
+              available: !!(root.sink && root.sink.audio)
+              note: ""
+              pageArrow: false
+              focusKey: "volume"
+              page: "omarchy.audio"
+              onMoved: function(v) { root.setVolume(v) }
+              onLongPressed: root.openPage("omarchy.audio")
+            }
           }
         }
 
-        // Brightness and volume: one full-width row each, a phone's taller.
-        Grid {
-          columns: 1
+        // Middle row: Media pill + USB-SSH & Vault quick security tiles.
+        Row {
+          id: mediaSecurityRow
+          readonly property real rightPillW: Style.space(64)
+          readonly property real mediaW: content.width - rightPillW * 2 - root.gap * 2
+          width: content.width
           spacing: root.gap
-          Slider {
-            width: content.width
-            height: Style.space(root.phone ? 48 : 44)
-            vertical: false
-            glyph: "󰃞"
-            value: root.brightness < 0 ? 0 : root.brightness / 100
-            available: root.brightness >= 0
-            note: root.autoBrightness ? Commons.I18n.t("controlCenter.auto") : ""
-            pageArrow: true
-            focusKey: "brightness"
-            page: "omarchy.monitor"
-            onMoved: function(v) { root.setBrightness(v * 100) }
-            onLongPressed: root.openPage("omarchy.monitor")
+
+          Tile {
+            width: mediaSecurityRow.mediaW
+            height: Style.space(64)
+            radius: Style.space(18)
+            glyph: root.mediaPlaying ? "󰏤" : (root.activeMediaPlayer ? "󰐊" : "󰝚")
+            title: Commons.I18n.t("controlCenter.media", "Media")
+            subtitle: root.mediaPlaying
+              ? Commons.I18n.t("controlCenter.mediaPlaying", "Playing")
+              : Commons.I18n.t("controlCenter.mediaPaused", "Paused")
+            on: root.mediaPlaying
+            focusKey: "media-hero"
+            page: "omarchy.media"
+            onActivated: root.toggleMedia()
           }
-          Slider {
-            width: content.width
-            height: Style.space(root.phone ? 48 : 44)
-            vertical: false
-            glyph: root.volume <= 0 || (root.sink && root.sink.audio && root.sink.audio.muted) ? "󰝟" : "󰕾"
-            value: root.volume
-            available: !!(root.sink && root.sink.audio)
-            // Where the sound goes, as plain text, unless it is the device's own.
-            note: root.externalOutput
-            pageArrow: true
-            focusKey: "volume"
-            page: "omarchy.audio"
-            onMoved: function(v) { root.setVolume(v) }
-            onLongPressed: root.openPage("omarchy.audio")
+          Toggle {
+            width: mediaSecurityRow.rightPillW
+            height: Style.space(64)
+            radius: Style.space(18)
+            glyph: "󰣀"
+            label: Commons.I18n.t("controlCenter.usbSsh", "USB-SSH")
+            on: true
+            color: root.wifiSshOn ? root.tabletAmber : root.tabletGreen
+            border.color: root.wifiSshOn ? root.tabletAmber : root.tabletGreen
+            inkColor: root.tabletInk
+            focusKey: "usb-ssh"
+            onActivated: root.toggleWifiSsh()
           }
+          Toggle {
+            width: mediaSecurityRow.rightPillW
+            height: Style.space(64)
+            radius: Style.space(18)
+            glyph: "󰌾"
+            label: Commons.I18n.t("controlCenter.vault", "Vault")
+            on: true
+            color: root.tabletAmber
+            border.color: root.tabletAmber
+            inkColor: root.tabletInk
+            focusKey: "vault"
+            onActivated: root.openVault()
+          }
+        }
+
+        // Bottom trio: AdGuard DNS, Stay Awake, and Split View.
+        Row {
+          width: content.width
+          spacing: root.gap
+          Toggle {
+            width: (content.width - root.gap * 2) / 3
+            height: Style.space(58)
+            radius: Style.space(16)
+            glyph: "󰒘"
+            label: Commons.I18n.t("controlCenter.adguard", "AdGuard")
+            on: root.adguardOn
+            focusKey: "adguard"
+            onActivated: root.toggleAdGuard()
+          }
+          Toggle {
+            width: (content.width - root.gap * 2) / 3
+            height: Style.space(58)
+            radius: Style.space(16)
+            glyph: ""
+            label: Commons.I18n.t("controlCenter.awake", "Awake")
+            on: root.stayAwake
+            available: !!root.idleService
+            focusKey: "awake-hero"
+            onActivated: root.toggleAwake()
+          }
+          Toggle {
+            width: (content.width - root.gap * 2) / 3
+            height: Style.space(58)
+            radius: Style.space(16)
+            glyph: "󰖲"
+            label: Commons.I18n.t("controlCenter.splitView", "Split View")
+            on: root.openWindows.length > 0
+            page: "omarchy.windows"
+            focusKey: "windows"
+            onActivated: root.openPage("omarchy.windows")
+          }
+        }
+
+        // Compact expandable drawer keeps every extra control (Battery, Mic,
+        // Keyboard, Power Profile, Focus, Night, Media, Emoji, Clipboard, Shot)
+        // one tap away without cluttering the default tablet Control Center.
+        Cell {
+          width: content.width
+          height: Style.space(32)
+          radius: Style.space(12)
+          focusKey: "more-drawer"
+          onActivated: root.showMore = !root.showMore
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: root.showMore
+              ? Commons.I18n.t("controlCenter.less", "Less ▴")
+              : Commons.I18n.t("controlCenter.more", "More ▾")
+            color: root.text
+            opacity: 0.78
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+          MouseArea {
+            anchors.fill: parent
+            onClicked: root.showMore = !root.showMore
+          }
+        }
+
+        Column {
+          id: moreSection
+          visible: root.showMore
+          width: content.width
+          spacing: root.gap
+
+          // Battery readout bar.
           Slider {
             width: content.width
-            height: Style.space(root.phone ? 48 : 44)
+            height: Style.space(root.phone ? 44 : 40)
             vertical: false
-            // An outline battery when none is found.
             glyph: battery.icon || "󰂑"
             value: battery.displayedPercentage === null ? 0 : battery.displayedPercentage / 100
             available: battery.batteryPresent
@@ -890,80 +1109,67 @@ Item {
             pageArrow: true
             focusKey: "battery"
             page: "omarchy.power"
-            // A level to read, not to set: a touch on it changes nothing.
             onMoved: function(v) {}
             onLongPressed: root.openPage("omarchy.power")
           }
-        }
 
-        // The toggles, then the ones still to come.
-        Grid {
-          columns: 4
-          spacing: root.gap
-          // By count, each tile reading its entry: the lists are rebuilt
-          // with every state, and as a model each rebuild remade every tile
-          // (the keyboard tile's mid-way through the control center going,
-          // as the keyboard comes or goes), a stall in that animation.
-          Repeater {
-            model: root.toggles.length
-            Toggle {
-              required property int index
-              readonly property var entry: root.toggles[index]
-              width: (content.width - root.gap * 3) / 4
-              height: root.phone ? Style.space(60) : Style.space(64)
-              glyph: entry.glyph
-              label: entry.label
-              on: entry.on
-              available: entry.enabled
-              focusKey: entry.key
-              onActivated: entry.act()
+          // Extra toggles: symmetrical 3 / 4 / 3 rows (count models keep tiles alive across rebuilds).
+          Row {
+            spacing: root.gap
+            Repeater {
+              model: root.toggles.length
+              Toggle {
+                required property int index
+                readonly property var entry: root.toggles[index]
+                width: (content.width - root.gap * (root.toggles.length - 1)) / root.toggles.length
+                height: root.phone ? Style.space(56) : Style.space(58)
+                glyph: entry.glyph
+                label: entry.label
+                on: entry.on
+                available: entry.enabled
+                focusKey: entry.key
+                onActivated: entry.act()
+              }
             }
           }
-          Repeater {
-            model: root.later.length
-            Toggle {
-              required property int index
-              readonly property var entry: root.later[index]
-              width: (content.width - root.gap * 3) / 4
-              height: root.phone ? Style.space(60) : Style.space(64)
-              glyph: entry.glyph
-              label: entry.label
-              // Dimmed until its backend exists; then live like the others.
-              on: entry.on === true
-              available: !!entry.act && entry.enabled === true
-              page: entry.page || ""
-              focusKey: entry.key || ("later:" + entry.label)
-              onActivated: if (entry.act) entry.act()
+          Grid {
+            columns: 4
+            spacing: root.gap
+            Repeater {
+              model: root.later.length
+              Toggle {
+                required property int index
+                readonly property var entry: root.later[index]
+                width: (content.width - root.gap * 3) / 4
+                height: root.phone ? Style.space(56) : Style.space(58)
+                glyph: entry.glyph
+                label: entry.label
+                on: entry.on === true
+                available: !!entry.act && entry.enabled === true
+                page: entry.page || ""
+                focusKey: entry.key || ("later:" + entry.label)
+                onActivated: if (entry.act) entry.act()
+              }
             }
           }
-          Repeater {
-            model: root.quick.length
-            Toggle {
-              required property int index
-              readonly property var entry: root.quick[index]
-              width: (content.width - root.gap * 3) / 4
-              height: root.phone ? Style.space(60) : Style.space(64)
-              glyph: entry.glyph
-              label: entry.label
-              on: entry.on === true
-              available: entry.enabled === true
-              focusKey: entry.key
-              onActivated: entry.act()
+          Row {
+            spacing: root.gap
+            Repeater {
+              model: root.quick.length
+              Toggle {
+                required property int index
+                readonly property var entry: root.quick[index]
+                width: (content.width - root.gap * (root.quick.length - 1)) / root.quick.length
+                height: root.phone ? Style.space(56) : Style.space(58)
+                glyph: entry.glyph
+                label: entry.label
+                on: entry.on === true
+                available: entry.enabled === true
+                focusKey: entry.key
+                onActivated: entry.act()
+              }
             }
           }
-        }
-
-        // AOS Lite touch Split-Screen & Window Tiling opener (available on every A-series board).
-        Tile {
-          width: content.width
-          height: Style.space(root.phone ? 54 : 50)
-          glyph: "󰖲"
-          title: Commons.I18n.t("controlCenter.windows", "Split View & Windows")
-          subtitle: root.windowsSubtitle
-          on: root.openWindows.length > 0
-          focusKey: "windows"
-          page: "omarchy.windows"
-          onActivated: root.openPage("omarchy.windows")
         }
       }
 
@@ -1011,7 +1217,7 @@ Item {
     function activate() { if (cell.available) cell.activated() }
     Component.onCompleted: root.registerCell(cell)
     Component.onDestruction: root.unregisterCell(cell)
-    radius: Style.cornerRadius
+    radius: Math.max(Style.cornerRadius, Style.space(16))
     color: !available ? "transparent"
       : (on ? root.onFill : Style.controlFill(false, false, root.text, Commons.Color.accent))
     // Pressed, it only shrinks a little: no tint.
@@ -1037,12 +1243,39 @@ Item {
   component Tile: Cell {
     id: tile
     pressed: tileMouse.pressed && tileMouse.containsMouse
+    property bool compact: false
     property string glyph: ""
     property string title: ""
     property string subtitle: ""
     height: root.phone ? Style.space(64) : Style.space(56)
     readonly property color ink: on && available ? root.onText : root.text
+    // Compact square tablet look (icon centered over title, used in 2x2 hero cluster).
+    Column {
+      visible: tile.compact
+      anchors.centerIn: parent
+      width: tile.width - Style.space(10)
+      spacing: Style.space(3)
+      Text {
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: tile.glyph
+        color: tile.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.iconLarge
+      }
+      Text {
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        text: tile.title
+        color: tile.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        elide: Text.ElideRight
+      }
+    }
     Row {
+      visible: !tile.compact
       x: Style.space(12)
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(10)
@@ -1119,7 +1352,7 @@ Item {
       }
     }
     Item {
-      visible: tile.page !== "" && !root.phone
+      visible: !tile.compact && tile.page !== "" && !root.phone
       anchors.right: parent.right
       width: Style.space(32)
       height: parent.height
@@ -1135,11 +1368,91 @@ Item {
     }
   }
 
+  component CircleTile: Cell {
+    id: circleTile
+    property string glyph: ""
+    property string label: ""
+    property color activeColor: root.onFill
+    property color activeInk: root.onText
+    color: "transparent"
+    border.color: "transparent"
+    pressed: cMouse.pressed && cMouse.containsMouse
+    Column {
+      anchors.centerIn: parent
+      width: circleTile.width
+      spacing: Style.space(4)
+      Rectangle {
+        width: Style.space(46)
+        height: Style.space(46)
+        radius: width / 2
+        anchors.horizontalCenter: parent.horizontalCenter
+        color: circleTile.on && circleTile.available
+          ? circleTile.activeColor
+          : Qt.rgba(root.text.r, root.text.g, root.text.b, 0.16)
+        border.width: Math.max(1, Style.space(1))
+        border.color: circleTile.on && circleTile.available ? circleTile.activeColor : Style.normalBorderColor
+        Text {
+          anchors.centerIn: parent
+          text: circleTile.glyph
+          color: circleTile.on && circleTile.available ? circleTile.activeInk : root.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.iconLarge
+        }
+      }
+      Text {
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        text: circleTile.label
+        color: root.text
+        opacity: 0.92
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+    MouseArea {
+      id: cMouse
+      anchors.fill: parent
+      enabled: circleTile.available || circleTile.page !== ""
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      pressAndHoldInterval: 400
+      preventStealing: true
+      property bool held: false
+      property bool used: false
+      readonly property bool holding: held && containsMouse
+      Timer {
+        id: cHoldOpen
+        interval: 600
+        onTriggered: if (cMouse.holding) {
+          cMouse.held = false
+          cMouse.used = true
+          root.touchSpent = true
+          root.openPage(circleTile.page)
+        }
+      }
+      onPressed: { held = false; used = false }
+      onReleased: {
+        cHoldOpen.stop()
+        if (!used && held && containsMouse && circleTile.page) root.openPage(circleTile.page)
+        held = false
+      }
+      onCanceled: { held = false; used = false; cHoldOpen.stop() }
+      onPressAndHold: if (circleTile.page) { held = true; cHoldOpen.restart() }
+      onClicked: function(mouse) {
+        if (held || used) return
+        if (mouse.button === Qt.RightButton) { if (circleTile.page) root.openPage(circleTile.page) }
+        else circleTile.activate()
+      }
+    }
+  }
+
   component Toggle: Cell {
     id: toggle
     property string glyph: ""
     property string label: ""
-    readonly property color ink: on && available ? root.onText : root.text
+    property color inkColor: "transparent"
+    readonly property color ink: inkColor.a > 0 ? inkColor : (on && available ? root.onText : root.text)
     Column {
       anchors.centerIn: parent
       spacing: Style.space(4)
@@ -1228,6 +1541,7 @@ Item {
         y: slider.vertical ? parent.height * (1 - slider.value) : 0
         width: slider.vertical ? parent.width : parent.width * slider.value
         height: slider.vertical ? parent.height * slider.value : parent.height
+        radius: slider.radius
         color: root.text
         opacity: 0.85
       }
@@ -1252,7 +1566,7 @@ Item {
       id: noteText
       visible: slider.note !== ""
       // Left of the arrow, which takes the right end; a long name gives way.
-      x: slider.vertical ? Style.space(12)
+      x: slider.vertical ? (parent.width - width) / 2
         : parent.width - width - Style.space(12) - (arrow.visible ? arrow.width + Style.space(8) : 0)
       y: slider.vertical ? Style.space(12) : slider.inkCentre(noteText, capInk.tightBoundingRect)
       width: Math.min(implicitWidth, parent.width * 0.5)

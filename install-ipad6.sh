@@ -8,10 +8,40 @@ cd "$ROOT"
 export PATH="$HOME/.local/bin:$PATH"
 DEFAULT_VERSION="${OMARCHY_A_VERSION:-0.6.2}"
 
+download_and_run_script() {
+  local url=$1 label=${2:-installer}
+  local tmp expected actual ans
+  tmp=$(mktemp -t aos-lite-install.XXXXXX.sh)
+  trap 'rm -f -- "${tmp:-}"' RETURN
+  echo "Downloading $label from $url..."
+  curl -fsSL "$url" -o "$tmp"
+  if [[ ! -s $tmp ]] || ! head -n1 "$tmp" | grep -q '^#!'; then
+    echo "ERROR: Downloaded $label is empty or not a shell script." >&2
+    exit 1
+  fi
+  actual=$(sha256sum "$tmp" | awk '{print $1}')
+  if expected=$(curl -fsSL "$url.sha256" 2>/dev/null | awk '{print tolower($1)}') && [[ -n $expected ]]; then
+    if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
+      echo "ERROR: Invalid install.sh.sha256 format." >&2
+      exit 1
+    fi
+    if [[ $actual != "$expected" ]]; then
+      echo "ERROR: SHA-256 mismatch for $label! Expected $expected, got $actual." >&2
+      exit 1
+    fi
+    echo "SHA-256 verified: $actual"
+  else
+    echo "WARNING: No install.sh.sha256 published for $label. Downloaded SHA-256: $actual" >&2
+    read -r -p "Run downloaded $label script? [y/N]: " ans
+    [[ ${ans,,} == y || ${ans,,} == yes ]] || { echo "Cancelled."; exit 1; }
+  fi
+  sh "$tmp"
+}
+
 ensure_orchard() {
   if ! command -v orchard >/dev/null 2>&1; then
     echo "Installing Orchard CLI..."
-    curl -fsSL https://github.com/OrchardLinux/tools/releases/latest/download/install.sh | sh
+    download_and_run_script "https://github.com/OrchardLinux/tools/releases/latest/download/install.sh" "Orchard CLI installer"
     export PATH="$HOME/.local/bin:$PATH"
   fi
 }
@@ -76,28 +106,7 @@ do_from_github() {
     exit 2
   }
   local url="https://github.com/$repo/releases/download/$tag/install.sh"
-  local tmp expected actual ans
-  tmp=$(mktemp -t aos-lite-install.XXXXXX.sh)
-  trap 'rm -f -- "${tmp:-}"' RETURN
-  echo "Downloading AOS Lite installer from $url..."
-  curl -fsSL "$url" -o "$tmp"
-  actual=$(sha256sum "$tmp" | awk '{print $1}')
-  if expected=$(curl -fsSL "$url.sha256" 2>/dev/null | awk '{print tolower($1)}') && [[ -n $expected ]]; then
-    if [[ ! $expected =~ ^[0-9a-f]{64}$ ]]; then
-      echo "ERROR: Invalid install.sh.sha256 format." >&2
-      exit 1
-    fi
-    if [[ $actual != "$expected" ]]; then
-      echo "ERROR: SHA-256 mismatch for install.sh! Expected $expected, got $actual." >&2
-      exit 1
-    fi
-    echo "SHA-256 verified: $actual"
-  else
-    echo "WARNING: No install.sh.sha256 published. Downloaded SHA-256: $actual" >&2
-    read -r -p "Run downloaded installer script? [y/N]: " ans
-    [[ ${ans,,} == y || ${ans,,} == yes ]] || { echo "Cancelled."; exit 1; }
-  fi
-  sh "$tmp"
+  download_and_run_script "$url" "AOS Lite installer ($tag)"
 }
 
 do_check() {
@@ -113,6 +122,7 @@ AOS Lite — Easy iPad 6 (j71b) Installer
 
 Usage:
   ./install-ipad6.sh                          Interactive menu
+  ./install-ipad6.sh --gui                    Open graphical Linux installer (GTK 3 / Tk)
   ./install-ipad6.sh --check                  Run AOS Lite pre-flight self-checks
   ./install-ipad6.sh --build                  Build local AOS Lite release for iPad 6
   ./install-ipad6.sh --test                   Safe RAM-only boot test on iPad 6 (orchard run)
@@ -124,6 +134,7 @@ EOF
 }
 
 case "${1:-}" in
+  --gui) exec bash "$ROOT/Install-AOS-Lite-iPad6-Linux.sh" ;;
   --check) do_check ;;
   --build) do_build ;;
   --test) do_test_ram ;;

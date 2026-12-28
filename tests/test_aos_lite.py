@@ -175,6 +175,35 @@ class TouchAndControlCenterPolish(unittest.TestCase):
                     'controlCenter.screenshot', 'settings.wifiSsh', 'shortcuts.emoji', 'shortcuts.clipboard'):
             self.assertIn(key, i18n)
 
+        # Clock click opens the Calendar popup instead of hijacking to Notification Center.
+        clock_bar = (SHELL / 'plugins/panels/clock/BarWidget.qml').read_text(encoding='utf-8')
+        self.assertIn('else root.togglePanel()', clock_bar)
+        self.assertNotIn('notificationCenter.togglePopup()', clock_bar)
+
+        # Control Center hero block puts Rotation Lock directly below Wi-Fi beside vertical sliders.
+        self.assertIn('id: heroRow', cc)
+        self.assertLess(cc.index('focusKey: "wifi"'), cc.index('focusKey: "rotation"'))
+        self.assertIn('vertical: true', cc)
+
+        # AOS Tablet theme and redesigned Notification Center ship intact.
+        theme_dir = PROJECT / 'desktop/shell/themes/aos-tablet'
+        self.assertTrue((theme_dir / 'colors.toml').is_file())
+        self.assertTrue((theme_dir / 'shell.toml').is_file())
+        self.assertIn('themes/aos-tablet', (PROJECT / 'desktop/install-tree').read_text(encoding='utf-8'))
+        nc = (SHELL / 'notificationcenter/NotificationCenter.qml').read_text(encoding='utf-8')
+        for token in ('component WeekStrip:', 'component SecurityDigestCard:', 'component MediaMiniCard:',
+                      'activeFilter', 'toggleFocus()', 'root.openCalendar()'):
+            self.assertIn(token, nc)
+
+        # Frosted tablet glass extends to Lock Screen PIN pad, Home dock, and top bar.
+        lock_view = (SHELL / 'plugins/lock/LockView.qml').read_text(encoding='utf-8')
+        self.assertIn('AOS Tablet frosted circular glass keypad button', lock_view)
+        self.assertIn('color: filled ? Commons.Color.accent', lock_view)
+        home_qml = (SHELL / 'plugins/home/Home.qml').read_text(encoding='utf-8')
+        self.assertIn('Frosted dark-glass floating dock pill backdrop', home_qml)
+        shell_json = json.loads((PROJECT / 'desktop/shell/config/omarchy/shell.json').read_text(encoding='utf-8'))
+        self.assertEqual(shell_json['bar']['background'], 'glassy')
+
 
 class SecurityAndUtilities(unittest.TestCase):
     def test_firewall_defaults_restrict_ssh_to_usb_and_enable_on_boot(self):

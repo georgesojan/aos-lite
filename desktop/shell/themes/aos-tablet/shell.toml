@@ -1,0 +1,133 @@
+# AOS Tablet — frosted dark-glass shell theme inspired by modern tablet OS ergonomics.
+
+[bar]
+background       = "#0d141d"
+background-alpha = 0.86
+text             = "#eef3f8"
+active           = "#f0a43b"
+scale-with-font  = true
+size-horizontal  = 26
+size-vertical    = 28
+
+[hyprland]
+active-border            = "#3b4c5f"
+active-border-foreground = "#eef3f8"
+
+[controls]
+normal-color        = "#eef3f8"
+normal-fill-alpha   = 0.07
+normal-border       = "#eef3f8"
+normal-border-width = 1
+normal-border-alpha = 0.22
+
+hover-cursor-color        = "#eef3f8"
+hover-cursor-fill-alpha   = 0.12
+hover-cursor-border       = "#98d66b"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.45
+
+focus-color        = "#98d66b"
+focus-fill-alpha   = 0.14
+focus-border       = "#98d66b"
+focus-border-width = 1
+focus-border-alpha = 0.55
+
+selected-color        = "#98d66b"
+selected-fill-alpha   = 0.24
+selected-border       = "#98d66b"
+selected-border-width = 0
+selected-border-alpha = 1.0
+
+pressed-fill-alpha   = 0.26
+selection-fill-alpha = 0.35
+
+[spacing]
+scale = 1.0
+scale-with-font = true
+
+[font]
+base-size = 12
+
+[popups]
+background       = "#141e29"
+background-alpha = 0.84
+text             = "#eef3f8"
+border           = "#eef3f8"
+border-alpha     = 0.18
+
+[tooltip]
+background       = "#141e29"
+background-alpha = 0.94
+text             = "#eef3f8"
+border           = "#eef3f8"
+border-alpha     = 0.2
+
+[notifications]
+background       = "#15202c"
+background-alpha = 0.84
+text             = "#eef3f8"
+border           = "#eef3f8"
+border-alpha     = 0.18
+countdown        = "#98d66b"
+
+[launcher]
+background                = "#131c27"
+background-alpha          = 0.86
+text                      = "#eef3f8"
+border                    = "#eef3f8"
+border-alpha              = 0.18
+scrim                     = "#090e14"
+scrim-alpha               = 0.48
+selected-background       = "#98d66b"
+selected-background-alpha = 0.18
+selected-text             = "#eef3f8"
+selected-border           = "#98d66b"
+selected-border-alpha     = 0.45
+
+[menu]
+background                = "#141e29"
+background-alpha          = 0.86
+text                      = "#eef3f8"
+border                    = "#eef3f8"
+border-alpha              = 0.18
+scrim                     = "#090e14"
+scrim-alpha               = 0.45
+selected-background       = "#98d66b"
+selected-background-alpha = 0.18
+selected-text             = "#eef3f8"
+selected-border           = "#98d66b"
+selected-border-alpha     = 0.45
+
+[polkit]
+background       = "#141e29"
+background-alpha = 0.9
+text             = "#eef3f8"
+text-error       = "#ff6b81"
+border           = "#98d66b"
+border-error     = "#ff6b81"
+border-alpha     = 0.5
+scrim            = "#090e14"
+scrim-alpha      = 0.55
+accent           = "#98d66b"
+
+[lock]
+background       = "#141e29"
+background-alpha = 0.78
+text             = "#eef3f8"
+placeholder      = "#7e90a4"
+text-error       = "#ff6b81"
+border           = "#3b4c5f"
+border-active    = "#98d66b"
+border-error     = "#ff6b81"
+border-alpha     = 0.85
+selection        = "#98d66b"
+selection-alpha  = 0.42
+scrim            = "#090e14"
+scrim-alpha      = 0.62
+
+[image-picker]
+text                    = "#eef3f8"
+selected-border         = "#98d66b"
+selected-border-alpha   = 1.0
+unselected-border       = "#eef3f8"
+unselected-border-alpha = 0.25

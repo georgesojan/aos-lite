@@ -619,6 +619,17 @@ Item {
           dock.dragId = ""
         }
 
+        // Frosted dark-glass floating dock pill backdrop (matches AOS Tablet theme).
+        Rectangle {
+          anchors.centerIn: dockRow
+          width: Math.min(dock.width, dockRow.width + Style.space(22))
+          height: home.iconSize + Style.space(20)
+          radius: Style.space(22)
+          color: Util.alpha(Commons.Color.popups.background, 0.78)
+          border.width: Math.max(1, Style.space(1))
+          border.color: Util.alpha(Commons.Color.foreground, 0.18)
+        }
+
         Item {
           id: dockRow
           anchors.centerIn: parent

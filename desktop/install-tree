@@ -103,6 +103,10 @@ put "$shell/fastfetch/about-compact.txt" "$omarchy/logo.txt"
 # Upstream's themes at the pin. Tokyo Night is the tablet's first theme
 # (upstream's own default is Jade Horse); a user's own choice is kept.
 cp -RP "$upstream/themes" "$omarchy/themes"
+# AOS Tablet: frosted dark-glass iPad-style theme shipped alongside upstream themes.
+put "$shell/themes/aos-tablet/colors.toml" "$omarchy/themes/aos-tablet/colors.toml"
+put "$shell/themes/aos-tablet/shell.toml" "$omarchy/themes/aos-tablet/shell.toml"
+put "$shell/assets/0-liftoff-ipad-1536x2048.webp" "$omarchy/themes/aos-tablet/backgrounds/0-aos-tablet.webp"
 # Upstream's app icon sets (Papercraft, the default; Arcade; Original).
 cp -RP "$upstream/icons" "$omarchy/icons"
 # Upstream's glassy-bar toggle: labwc never reads it, but omarchy-bar puts it

@@ -3,7 +3,7 @@
   "idle": { "screensaver": 0, "lock": 300 },
   "bar": {
     "position": "top",
-    "background": "opaque",
+    "background": "glassy",
     "layout": {
       "left": [{ "id": "omarchy.menu" }],
       "centerBegin": [],

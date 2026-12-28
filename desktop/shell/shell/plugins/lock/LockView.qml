@@ -483,11 +483,24 @@ Item {
                 height: root.pt("keyHeight")
                 opacity: modelData === "" ? 0 : (root.pinBusy ? 0.55 : 1)
 
+                // AOS Tablet frosted circular glass keypad button (backspace stays minimal).
                 Rectangle {
-                  anchors.fill: parent
-                  radius: Style.cornerRadius
-                  visible: pinMouse.pressed
-                  color: Util.alpha(Commons.Color.lock.text, 0.12)
+                  anchors.centerIn: parent
+                  width: Math.min(parent.width, parent.height)
+                  height: width
+                  radius: width / 2
+                  visible: pinKey.modelData !== "" && !pinKey.backspaceKey
+                  color: Util.alpha(Commons.Color.lock.text, pinMouse.pressed ? 0.24 : 0.09)
+                  border.width: Math.max(1, Style.space(1))
+                  border.color: Util.alpha(Commons.Color.lock.text, pinMouse.pressed ? 0.35 : 0.16)
+                }
+                Rectangle {
+                  anchors.centerIn: parent
+                  width: Math.min(parent.width, parent.height)
+                  height: width
+                  radius: width / 2
+                  visible: pinKey.backspaceKey && pinMouse.pressed
+                  color: Util.alpha(Commons.Color.lock.text, 0.16)
                 }
                 Text {
                   anchors.centerIn: parent
@@ -543,9 +556,9 @@ Item {
                 readonly property bool filled: !root.errorState && (root.authenticatingPassword || index < root.passwordText.length)
                 width: root.pt("slot")
                 height: width
-                radius: Math.min(Style.cornerRadius, width / 2)
+                radius: width / 2
                 // Empty: a faint dark fill behind the outline, for busy wallpapers.
-                color: filled ? Commons.Color.lock.text : Util.alpha(Commons.Color.background, 0.35)
+                color: filled ? Commons.Color.accent : Util.alpha(Commons.Color.background, 0.35)
                 border.width: filled ? 0 : Math.max(1, Style.space(1.5))
                 border.color: root.errorState ? root.failureColor : Commons.Color.lock.placeholder
               }

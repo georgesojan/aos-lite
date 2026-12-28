@@ -2,9 +2,10 @@
 
 **AOS Lite** in this workspace is already configured and pre-targeted for the **iPad 6 (6th generation, Apple A10 Fusion, 2 GB RAM, 64-bit `aarch64`)** via `orchard.local.toml` (`device = "j71b"`).
 
-> **Fastest way (guided menu):**
+> **Fastest way (guided installer):**
 > - **Windows:** Double-click **`Install-AOS-Lite-iPad6.bat`** in the project root.
-> - **Mac / Linux / WSL:** Run **`./install-ipad6.sh`** in the project root.
+> - **Linux (any distro — Ubuntu, Debian, Mint, Pop!_OS, Fedora, Arch, openSUSE, Alpine):** Run **`./Install-AOS-Lite-iPad6-Linux.sh`** (GUI with GTK 3 → Tkinter → CLI fallback; installs USB `udev` rules for non-root DFU flashing).
+> - **Mac / Linux / WSL (CLI):** Run **`./install-ipad6.sh`** in the project root.
 >
 > For the **iPad 6 Cellular (`A1954`)**, change `device = "j71b"` in `orchard.local.toml` to `"j72b"` after checking [Orchard's compatibility table](https://github.com/OrchardLinux/orchard/blob/main/docs/compatibility.md#does-my-device-work).
 

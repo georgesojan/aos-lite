@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.Mpris
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -34,7 +35,66 @@ Item {
   readonly property color dim: Qt.darker(text, 1.45)
   readonly property color cardFill: {
     var c = Commons.Color.notifications.background
-    return Qt.rgba(c.r, c.g, c.b, 1)
+    return Qt.rgba(c.r, c.g, c.b, root.gpu ? 0.86 : 1.0)
+  }
+  readonly property color tabletGreen: "#98d66b"
+  readonly property color tabletAmber: "#f0a43b"
+  property string activeFilter: "all"
+  property bool wifiSshOn: false
+  readonly property bool focusOn: !!service && service.doNotDisturb === true
+  readonly property int totalCount: {
+    var sum = 0
+    for (var i = 0; i < root.groups.length; i++) sum += (root.groups[i].rows ? root.groups[i].rows.length : 0)
+    return sum
+  }
+  function groupCategory(group) {
+    if (!group) return "apps"
+    var rows = group.rows || []
+    var head = rows.length > 0 ? rows[0] : {}
+    var hay = (String(group.key || "") + " " + String(head.appName || "") + " " + String(head.summary || "")).toLowerCase()
+    if (/firewall|vault|ssh|security|drop|auth|sudo|lock/.test(hay)) return "security"
+    if (/aos[- ]lite|backup|update|battery|system|orchard|disk|thermal|oom/.test(hay)) return "system"
+    return "apps"
+  }
+  function groupMatchesFilter(group) {
+    return root.activeFilter === "all" || root.groupCategory(group) === root.activeFilter
+  }
+  function toggleFocus() {
+    if (service && typeof service.setDoNotDisturb === "function") service.setDoNotDisturb(!root.focusOn)
+  }
+  readonly property var weekDays: {
+    var base = new Date(root.now)
+    var dow = (base.getDay() + 6) % 7
+    var mon = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow)
+    var letters = ["M", "T", "W", "T", "F", "S", "S"]
+    var out = []
+    for (var i = 0; i < 7; i++) {
+      var d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i)
+      out.push({ letter: letters[i], day: d.getDate(), today: i === dow })
+    }
+    return out
+  }
+  readonly property var mprisPlayers: root.mapped && Mpris.players ? Mpris.players.values : []
+  readonly property var activeMediaPlayer: {
+    for (var i = 0; i < mprisPlayers.length; i++) if (mprisPlayers[i] && mprisPlayers[i].isPlaying) return mprisPlayers[i]
+    return mprisPlayers.length > 0 ? mprisPlayers[0] : null
+  }
+  readonly property bool mediaPlaying: !!activeMediaPlayer && !!activeMediaPlayer.isPlaying
+  function toggleMedia() {
+    var p = root.activeMediaPlayer
+    if (!p) return
+    if (p.isPlaying && p.canPause) p.pause()
+    else if (!p.isPlaying && p.canPlay) p.play()
+    else if (p.canTogglePlaying) p.togglePlaying()
+  }
+  function openCalendar() {
+    root.close()
+    Quickshell.execDetached(["omarchy-shell", "shell", "toggle", "omarchy.clock"])
+  }
+  Process {
+    id: wifiSshReadProc
+    command: ["aos-firewall", "wifi-ssh-enabled"]
+    onExited: function(code) { root.wifiSshOn = (code === 0) }
   }
   readonly property color outline: Style.normalBorderFor(text, Commons.Color.accent)
   readonly property real hairline: Style.normalBorderWidth > 0 ? 1 / Math.max(1, panel.devicePixelRatio) : 0
@@ -155,6 +215,7 @@ Item {
     // Stacks open closed again, and the list starts at the top.
     root.openGroups = ({})
     root.markAllSeen()
+    if (!wifiSshReadProc.running) wifiSshReadProc.running = true
     scroller.contentY = 0
     root.focusRow = ""
     root.opened = true
@@ -527,8 +588,17 @@ Item {
               font.family: Style.font.family
               font.pixelSize: Style.font.subtitle
             }
-            Item { width: 1; height: Style.space(16); visible: root.hasWeather }
-            WeatherCard { width: parent.width; visible: root.hasWeather }
+            Item { width: 1; height: Style.space(10) }
+            // Mini Week Calendar Strip (tap to open full month Calendar).
+            WeekStrip { width: parent.width }
+            Item { width: 1; height: Style.space(6); visible: root.hasWeather }
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              WeatherCard { width: (parent.width - Style.space(8)) / 2; visible: root.hasWeather }
+              SecurityDigestCard { width: root.hasWeather ? (parent.width - Style.space(8)) / 2 : parent.width }
+            }
+            MediaMiniCard { width: parent.width; visible: !!root.activeMediaPlayer }
           }
 
           Item {
@@ -567,11 +637,28 @@ Item {
             }
           }
 
+          // ---- Portrait / phone compact WeekStrip + Security + Media row
+          Column {
+            id: portraitWidgets
+            visible: !root.wide
+            x: root.margin
+            y: todayRow.y + todayRow.height + Style.space(root.phone ? 12 : 16)
+            width: root.screenWidth - root.margin * 2
+            spacing: Style.space(8)
+            WeekStrip { width: parent.width }
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              SecurityDigestCard { width: root.activeMediaPlayer ? (parent.width - Style.space(8)) / 2 : parent.width }
+              MediaMiniCard { width: (parent.width - Style.space(8)) / 2; visible: !!root.activeMediaPlayer }
+            }
+          }
+
           // ---- Notifications
           Column {
             id: listColumn
             x: root.wide ? root.screenWidth - root.margin - root.listWidth : root.margin
-            y: root.wide ? Style.space(40) : todayRow.y + todayRow.height + Style.space(root.phone ? 20 : 28)
+            y: root.wide ? Style.space(40) : portraitWidgets.y + portraitWidgets.height + Style.space(root.phone ? 16 : 22)
             width: root.listWidth
             spacing: Style.space(12)
             // Re-sorting slides the groups to their new places; otherwise
@@ -582,19 +669,43 @@ Item {
               NumberAnimation { properties: "y"; duration: Style.duration(320); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
             }
 
-            // The header: the title and Clear all (Focus is the control center's).
+            // The header: title + unread badge + Focus toggle + Clear all.
             Item {
               width: parent.width
               height: Math.max(heading.implicitHeight, headerButtons.height)
-              Text {
-                id: heading
+              Row {
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: I18n.t("notificationCenter.title")
-                color: root.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.title
-                font.bold: true
+                spacing: Style.space(8)
+                Text {
+                  id: heading
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: I18n.t("notificationCenter.title")
+                  color: root.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.title
+                  font.bold: true
+                }
+                Rectangle {
+                  visible: root.totalCount > 0
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: Style.space(22)
+                  width: Math.max(Style.space(22), countLabel.implicitWidth + Style.space(12))
+                  radius: height / 2
+                  color: root.cardFill
+                  border.width: Math.max(1, Style.space(1))
+                  border.color: root.outline
+                  Text {
+                    id: countLabel
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: Commons.I18n.formatNumber(root.totalCount)
+                    color: root.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+                }
               }
               Row {
                 id: headerButtons
@@ -602,10 +713,54 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(8)
                 HeaderButton {
+                  label: root.focusOn ? "Focus: ON" : "Focus: OFF"
+                  enabled: !!root.service
+                  focused: root.focusOn
+                  onActivated: root.toggleFocus()
+                }
+                HeaderButton {
                   label: I18n.t("notificationCenter.clearAll")
                   enabled: root.groups.length > 0
                   focused: root.focusRow === "header"
                   onActivated: root.clearAll()
+                }
+              }
+            }
+
+            // Category filter chips: All · Apps · Security · System.
+            Row {
+              width: parent.width
+              spacing: Style.space(6)
+              Repeater {
+                model: [
+                  { key: "all", label: "All" },
+                  { key: "apps", label: "Apps" },
+                  { key: "security", label: "Security" },
+                  { key: "system", label: "System" }
+                ]
+                Rectangle {
+                  required property var modelData
+                  readonly property bool active: root.activeFilter === modelData.key
+                  height: Style.space(28)
+                  width: chipText.implicitWidth + Style.space(20)
+                  radius: height / 2
+                  color: active ? root.tabletGreen : root.cardFill
+                  border.width: Math.max(1, Style.space(1))
+                  border.color: active ? root.tabletGreen : root.outline
+                  Text {
+                    id: chipText
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: parent.modelData.label
+                    color: parent.active ? "#11161f" : root.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: parent.active
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.activeFilter = parent.modelData.key
+                  }
                 }
               }
             }
@@ -671,9 +826,10 @@ Item {
                 }
                 Component.onCompleted: arrive()
                 onModelDataChanged: arrive()
+                visible: root.groupMatchesFilter(modelData)
                 clip: appear < 1
                 opacity: appear
-                height: (head.height + (rest.active && rest.item ? rest.item.height : 0)) * appear
+                height: visible ? (head.height + (rest.active && rest.item ? rest.item.height : 0)) * appear : 0
 
                 CenterCard {
                   id: head
@@ -762,6 +918,151 @@ Item {
     color: "transparent"
     border.width: Math.max(2, Style.space(2))
     border.color: Commons.Color.accent
+  }
+
+  component WeekStrip: Rectangle {
+    radius: Style.space(16)
+    color: root.cardFill
+    border.width: Math.max(1, Style.space(1))
+    border.color: root.outline
+    implicitHeight: weekRow.implicitHeight + Style.space(16)
+    Row {
+      id: weekRow
+      anchors.fill: parent
+      anchors.margins: Style.space(8)
+      Repeater {
+        model: root.weekDays
+        Item {
+          id: dayCell
+          required property var modelData
+          width: weekRow.width / 7
+          height: Style.space(42)
+          Rectangle {
+            anchors.fill: parent
+            anchors.margins: Style.space(2)
+            radius: Style.space(10)
+            color: dayCell.modelData.today ? root.tabletGreen : "transparent"
+          }
+          Column {
+            anchors.centerIn: parent
+            spacing: Style.space(1)
+            Text {
+              anchors.horizontalCenter: parent.horizontalCenter
+              textFormat: Text.PlainText
+              text: dayCell.modelData.letter
+              color: dayCell.modelData.today ? "#11161f" : root.dim
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: dayCell.modelData.today
+            }
+            Text {
+              anchors.horizontalCenter: parent.horizontalCenter
+              textFormat: Text.PlainText
+              text: String(dayCell.modelData.day)
+              color: dayCell.modelData.today ? "#11161f" : root.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: dayCell.modelData.today
+            }
+          }
+        }
+      }
+    }
+    MouseArea {
+      anchors.fill: parent
+      onClicked: root.openCalendar()
+    }
+  }
+
+  component SecurityDigestCard: Rectangle {
+    radius: Style.space(16)
+    color: root.cardFill
+    border.width: Math.max(1, Style.space(1))
+    border.color: root.outline
+    implicitHeight: secCol.implicitHeight + Style.space(20)
+    Column {
+      id: secCol
+      anchors.fill: parent
+      anchors.margins: Style.space(10)
+      spacing: Style.space(2)
+      Text {
+        textFormat: Text.PlainText
+        text: "System"
+        color: root.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+      Text {
+        textFormat: Text.PlainText
+        text: root.wifiSshOn ? "Wi-Fi SSH" : "USB-SSH"
+        color: root.wifiSshOn ? root.tabletAmber : root.tabletGreen
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+      }
+      Text {
+        textFormat: Text.PlainText
+        text: root.wifiSshOn ? "LAN exposed" : "Firewall active"
+        color: root.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+  }
+
+  component MediaMiniCard: Rectangle {
+    radius: Style.space(16)
+    color: root.cardFill
+    border.width: Math.max(1, Style.space(1))
+    border.color: root.outline
+    implicitHeight: Style.space(52)
+    Row {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(12)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(10)
+      Column {
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - Style.space(42)
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          text: root.activeMediaPlayer && root.activeMediaPlayer.trackTitle ? String(root.activeMediaPlayer.trackTitle) : "Media"
+          color: root.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          elide: Text.ElideRight
+          text: root.mediaPlaying ? "Playing" : "Paused"
+          color: root.dim
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+      }
+      Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(32)
+        height: Style.space(32)
+        radius: width / 2
+        color: root.mediaPlaying ? root.tabletGreen : Style.controlFill(false, false, root.text, Commons.Color.accent)
+        Text {
+          anchors.centerIn: parent
+          text: root.mediaPlaying ? "󰏤" : "󰐊"
+          color: root.mediaPlaying ? "#11161f" : root.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+        MouseArea {
+          anchors.fill: parent
+          onClicked: root.toggleMedia()
+        }
+      }
+    }
   }
 
   component WeatherCard: Rectangle {

@@ -103,13 +103,117 @@ class AosLiteSecurityHardening(unittest.TestCase):
 
         sh_inst = (PROJECT / "install-ipad6.sh").read_text(encoding="utf-8")
         self.assertNotIn('curl -fsSL "$url" | sh', sh_inst)
+        self.assertNotIn("tools/releases/latest/download/install.sh | sh", sh_inst)
         self.assertIn("SHA-256 verified", sh_inst)
         self.assertIn("Invalid install.sh.sha256 format", sh_inst)
+        self.assertIn("Install-AOS-Lite-iPad6-Linux.sh", sh_inst)
 
         ps_inst = (PROJECT / "install-ipad6-windows.ps1").read_text(encoding="utf-8")
         self.assertNotIn("curl -fsSL '$url' | sh", ps_inst)
         self.assertIn("SHA-256 verified", ps_inst)
         self.assertIn("Invalid install.sh.sha256 format", ps_inst)
+
+    def test_universal_linux_installer_helpers(self):
+        lin = _load_script("install_ipad6_linux_gui", PROJECT / "install-ipad6-linux-gui.py")
+        self.assertEqual(lin.validate_repo("georgesojan/aos-lite"), "georgesojan/aos-lite")
+        self.assertEqual(lin.validate_tag("dev"), "dev")
+        for bad in ("../evil", "a/b/c", "user/repo;rm"):
+            with self.assertRaises(ValueError):
+                lin.validate_repo(bad)
+        for bad in ("dev;id", "../x", ""):
+            with self.assertRaises(ValueError):
+                lin.validate_tag(bad)
+        with self.assertRaises(ValueError):
+            lin.validate_installer_payload(b"<html>bad</html>")
+        lin.validate_installer_payload(b"#!/bin/sh\necho ok\n")
+
+        # Distro detection maps major Linux families accurately.
+        self.assertEqual(lin.parse_os_release('ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04"\n', set())["pkg_manager"], "apt")
+        self.assertEqual(lin.parse_os_release('ID=fedora\nPRETTY_NAME="Fedora 41"\n', set())["pkg_manager"], "dnf")
+        self.assertEqual(lin.parse_os_release('ID=endeavouros\nID_LIKE=arch\n', set())["pkg_manager"], "pacman")
+        self.assertEqual(lin.parse_os_release('ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n', set())["pkg_manager"], "zypper")
+        self.assertEqual(lin.parse_os_release('ID=alpine\n', set())["pkg_manager"], "apk")
+
+        # Udev rule and setup script support systemd uaccess and plugdev safely.
+        rule = lin.build_udev_rule(include_plugdev=False)
+        self.assertIn('idVendor}=="05ac"', rule)
+        self.assertIn('idProduct}=="1227"', rule)
+        self.assertIn('TAG+="uaccess"', rule)
+        self.assertNotIn("plugdev", rule)
+        script = lin.build_udev_setup_script("pacman", "alice;whoami")
+        self.assertIn("pacman -Sy --needed --noconfirm curl ca-certificates usbutils", script)
+        self.assertNotIn("alice;whoami", script)
+        with self.assertRaises(ValueError):
+            lin.build_udev_setup_script("evilpkg")
+
+        # lsusb parsing classifies DFU, Recovery, and PongoOS modes.
+        sample_lsusb = (
+            "Bus 001 Device 005: ID 05ac:1227 Apple, Inc. Mobile Device (DFU Mode)\n"
+            "Bus 001 Device 006: ID 05ac:1281 Apple, Inc. Mobile Device (Recovery Mode)\n"
+            "Bus 001 Device 007: ID 1209:316d Generic PongoOS USB Device\n"
+            "Bus 002 Device 002: ID 046d:c52b Logitech Unifying Receiver\n"
+        )
+        parsed = lin.parse_lsusb_apple(sample_lsusb)
+        self.assertEqual([d["mode"] for d in parsed], ["DFU Mode", "Recovery Mode", "PongoOS"])
+
+        # Terminal argv picks first available emulator cleanly.
+        self.assertEqual(lin.build_terminal_argv("T", "echo hi", {"konsole"})[0], "konsole")
+        self.assertEqual(lin.build_terminal_argv("T", "echo hi", {"kitty"})[0], "kitty")
+        self.assertIsNone(lin.build_terminal_argv("T", "echo hi", set()))
+
+        # Desktop entry quotes paths containing spaces per freedesktop Exec spec.
+        desktop = lin.build_desktop_entry(PROJECT)
+        self.assertIn("Exec=bash ", desktop)
+        self.assertIn("Install-AOS-Lite-iPad6-Linux.sh", desktop)
+        self.assertTrue((PROJECT / "Install-AOS-Lite-iPad6-Linux.sh").is_file())
+
+    def test_gui_installer_validation_and_parsing(self):
+        gui = _load_script("install_ipad6_gui", PROJECT / "install-ipad6-gui.py")
+        self.assertEqual(gui.validate_repo("georgesojan/aos-lite"), "georgesojan/aos-lite")
+        self.assertEqual(gui.validate_tag("dev"), "dev")
+        self.assertEqual(gui.validate_busid("1-4"), "1-4")
+        for bad in ("../evil", "a/b/c", "user/repo;rm"):
+            with self.assertRaises(ValueError):
+                gui.validate_repo(bad)
+        for bad in ("dev;id", "../x", ""):
+            with self.assertRaises(ValueError):
+                gui.validate_tag(bad)
+        for bad in ("1-4;whoami", "abc"):
+            with self.assertRaises(ValueError):
+                gui.validate_busid(bad)
+
+        sample = (
+            "Connected:\n"
+            "BUSID  VID:PID    DEVICE                                                        STATE\n"
+            "1-4    05ac:1227  Apple Mobile Device (DFU Mode)                                Not shared\n"
+            "2-1    046d:c52b  Logitech USB Receiver                                         Shared\n"
+            "Persisted:\n"
+            "GUID                                  DEVICE\n"
+        )
+        rows = gui.parse_usbipd_list(sample)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["busid"], "1-4")
+        self.assertEqual(rows[0]["is_apple"], "1")
+        self.assertEqual(rows[1]["is_apple"], "0")
+
+        # BOM-prefixed UTF-16LE output from wsl --list --quiet parses cleanly.
+        wsl_raw = "\ufeffDebian\r\nUbuntu\r\n".encode("utf-16-le")
+        self.assertEqual(gui.parse_wsl_distros_output(wsl_raw), ["Debian", "Ubuntu"])
+
+        # Empty or non-script install.sh payload is rejected before running.
+        with self.assertRaises(ValueError):
+            gui.validate_installer_payload(b"")
+        with self.assertRaises(ValueError):
+            gui.validate_installer_payload(b"<html>404 Not Found</html>")
+        gui.validate_installer_payload(b"#!/bin/sh\necho ok\n")
+
+        # Generated PowerShell scripts include usbipd path fallback & pass validation.
+        setup_ps = gui.build_setup_usb_ps1()
+        self.assertIn("usbipd-win\\usbipd.exe", setup_ps)
+        attach_ps = gui.build_attach_usb_ps1("1-4")
+        self.assertIn("bind --busid 1-4", attach_ps)
+        with self.assertRaises(ValueError):
+            gui.build_attach_usb_ps1("1-4;id")
 
     def test_aos_backup_require_checksum_and_max_bytes(self):
         mod = _load_script("aos_backup_sec", BIN / "aos-backup")
