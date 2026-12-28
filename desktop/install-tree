@@ -50,7 +50,7 @@ for script in "$upstream"/bin/*; do
   cp -P "$script" "$omarchy/bin/"
 done
 for entry in "$shell"/*; do
-  [[ $entry == "$shell/src" ]] || cp -RP "$entry" "$omarchy/"
+  [[ $entry == "$shell/src" || $entry == "$shell/themes" ]] || cp -RP "$entry" "$omarchy/"
 done
 # Upstream's command texts at the pin, in each of its languages: the commands
 # above print them through omarchy-i18n, which shows the bare key for a text
