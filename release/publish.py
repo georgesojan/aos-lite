@@ -21,9 +21,20 @@ import tomllib
 from release.manifests import sha
 
 DISTRO = 'omarchy-a'
-BASE = 'https://github.com/OrchardLinux/' + DISTRO + '/releases/download/'
+DEFAULT_REPO = 'georgesojan/aos-lite'
+_REPO_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')
 # Root architecture (build-receipt.json) -> its key under [releases] in the hosted index.
 INDEX_KEYS = {'aarch64': None, 'armv7h': 'armv7'}
+
+
+def resolve_repo(repo=None):
+    target = (repo or os.environ.get('GITHUB_REPOSITORY') or os.environ.get('GH_REPO') or DEFAULT_REPO).strip()
+    if not _REPO_RE.fullmatch(target) or '..' in target:
+        raise ValueError(f'Invalid GitHub repository: {target!r}')
+    owner, name = target.split('/', 1)
+    if owner in ('.', '..') or name in ('.', '..'):
+        raise ValueError(f'Invalid GitHub repository: {target!r}')
+    return target
 
 
 def toml(document, prefix=()):
@@ -66,10 +77,11 @@ def hosted_name(name, suffix, hosted, digest):
     return name
 
 
-def publish(directories, tag, output):
+def publish(directories, tag, output, *, repo=None):
     """Stage the release DIRECTORIES (one per root architecture) as one hosted release in OUTPUT."""
     if tag in ('latest', 'main', 'master') or not re.fullmatch(r'v?[A-Za-z0-9][A-Za-z0-9._-]*', tag):
         raise ValueError('Invalid release tag')
+    repo = resolve_repo(repo)
     output = Path(output)
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -95,7 +107,7 @@ def publish(directories, tag, output):
         raise ValueError('Name at least one release directory')
     if len(roots) > 1 and 'aarch64' not in roots:
         raise ValueError('A release of several roots has a 64-bit one')
-    base = BASE + tag
+    base = f'https://github.com/{repo}/releases/download/{tag}'
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=output.parent) as temporary:
         stage = Path(temporary) / 'release'
@@ -137,9 +149,11 @@ def main():
     parser.add_argument('--release-dir', required=True, type=Path, action='append',
                         help='a built release; repeat with one per root architecture (aarch64, armv7h)')
     parser.add_argument('--tag', required=True, help='immutable GitHub release tag, not latest')
+    parser.add_argument('--repo', default=None,
+                        help='GitHub owner/repo hosting the release assets (defaults to GITHUB_REPOSITORY)')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
-    print(publish(args.release_dir, args.tag, args.output))
+    print(publish(args.release_dir, args.tag, args.output, repo=args.repo))
 
 
 if __name__ == '__main__':

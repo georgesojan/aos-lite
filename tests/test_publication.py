@@ -40,7 +40,7 @@ class HostedPublication(unittest.TestCase):
             receipts = [doc['root'], doc['root']['map'], doc['logo']]
             for receipt in receipts:
                 self.assertNotIn('file', receipt)
-                self.assertIn('/OrchardLinux/omarchy-a/releases/download/v1.2.3/', receipt['url'])
+                self.assertIn('/georgesojan/aos-lite/releases/download/v1.2.3/', receipt['url'])
             self.assertEqual(sorted(p.name for p in output.iterdir()),
                              ['index.toml', 'logo.bin', 'release.toml', 'root.blocks.zst', 'root.map.json'])
             self.assertEqual((root / 'local/index.toml').read_bytes(), original)
@@ -73,6 +73,18 @@ class HostedPublication(unittest.TestCase):
             self.assertNotIn('logo', arm)
             with self.assertRaisesRegex(ValueError, 'Two aarch64'):
                 publish([root / 'arm64', root / 'arm64'], 'v3', root / 'again')
+
+    def test_repo_override_rewrites_hosted_urls_and_rejects_bad_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle(root / 'local')
+            path = publish([root / 'local'], 'v9', root / 'public', repo='example-org/custom-aos')
+            index = manifests.tomllib.loads(path.read_text())
+            self.assertIn('/example-org/custom-aos/releases/download/v9/release.toml', index['release']['url'])
+            manifest = manifests.tomllib.loads((root / 'public/release.toml').read_text())
+            self.assertIn('/example-org/custom-aos/releases/download/v9/root.blocks.zst', manifest['root']['url'])
+            with self.assertRaisesRegex(ValueError, 'Invalid GitHub repository'):
+                publish([root / 'local'], 'v9', root / 'bad', repo='../evil')
 
 
 if __name__ == '__main__':

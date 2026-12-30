@@ -437,19 +437,53 @@ jobs:
           RELEASE: ${{ needs.orchard.outputs.release }}
           DEV: ${{ needs.orchard.outputs.name }}
           TAG: ${{ needs.orchard.outputs.build_tag }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          python3 -m release.publish --tag "$TAG" --release-dir out/release --release-dir out/release-armv7 --output out/publication
-          # install.sh: tools' script for a distribution, for Omarchy A. It installs
-          # the Orchard app with Omarchy A chosen (--cli: in this terminal); a
-          # dev build's offers Omarchy A's dev channel. Nothing is stamped.
-          tools=https://github.com/OrchardLinux/tools/releases/latest/download
-          timeout 60 curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 -o out/distribution-install.sh "$tools/distribution-install.sh"
-          channel=
-          [[ -z "$RELEASE" && -n "$DEV" ]] && channel=' --channel edge'
-          sed -e 's/@SYSTEM@/omarchy-a/' -e "s/--system \"\$SYSTEM\"/--system \"\$SYSTEM\"$channel/" \
-            out/distribution-install.sh > out/publication/install.sh
-          grep -q '^SYSTEM=omarchy-a$' out/publication/install.sh
+          python3 -m release.publish --repo "$GH_REPO" --tag "$TAG" --release-dir out/release --release-dir out/release-armv7 --output out/publication
+          # install.sh: install Orchard CLI and flash this repository's exact hosted
+          # index.toml (never pass --system omarchy-a, which redirects to upstream).
+          index_url="https://github.com/${GH_REPO}/releases/download/${TAG}/index.toml"
+          cat > out/publication/install.sh <<EOF
+          #!/bin/sh
+          # AOS Lite installer — installs Orchard and flashes this repository's release.
+          set -eu
+          REPO="${GH_REPO}"
+          TAG="${TAG}"
+          INDEX_URL="${index_url}"
+          TOOLS_SCRIPT=\${ORCHARD_TOOLS_SCRIPT:-https://github.com/OrchardLinux/tools/releases/latest/download/install.sh}
+          bin=\${ORCHARD_BIN:-\$HOME/.local/bin}
+
+          command -v curl >/dev/null 2>&1 || { echo 'curl is needed to download Orchard.' >&2; exit 1; }
+
+          tools_args="--cli"
+          count=\$#
+          i=0
+          while [ "\$i" -lt "\$count" ]; do
+              arg=\$1
+              shift
+              i=\$((i + 1))
+              case "\$arg" in
+                  --cli) ;;
+                  --dev) tools_args="\$tools_args --dev" ;;
+                  *) set -- "\$@" "\$arg" ;;
+              esac
+          done
+
+          work=\$(mktemp -d)
+          trap 'rm -rf "\$work"' EXIT
+          curl -fsSL -o "\$work/install.sh" "\$TOOLS_SCRIPT" || { echo "Couldn't download Orchard's install.sh." >&2; exit 1; }
+          # shellcheck disable=SC2086
+          sh "\$work/install.sh" \$tools_args
+
+          if [ -t 0 ] || ! (: </dev/tty) 2>/dev/null; then
+              exec "\$bin/orchard" install "\$INDEX_URL" "\$@"
+          fi
+          exec "\$bin/orchard" install "\$INDEX_URL" "\$@" </dev/tty
+          EOF
+          chmod +x out/publication/install.sh
+          grep -q "^INDEX_URL=\"${index_url}\"$" out/publication/install.sh
           sh -n out/publication/install.sh
+          (cd out/publication && sha256sum install.sh > install.sh.sha256)
           cp out/release/rootfs.json out/release/build-receipt.json out/publication/
           cp out/release-armv7/rootfs.json out/publication/rootfs-armv7.json
           cp out/release-armv7/build-receipt.json out/publication/build-receipt-armv7.json
@@ -603,6 +637,7 @@ jobs:
           mkdir pointer
           cp assets/dev.json pointer/latest.json
           cp assets/install.sh pointer/
+          if [[ -f assets/install.sh.sha256 ]]; then cp assets/install.sh.sha256 pointer/; fi
           # `nightly`, the same pointer, is for the Orchard apps released before
           # tools read dev: their Edge channel reads nightly/latest.json (an app
           # takes a newer release at its next start). Remove it two weeks after
