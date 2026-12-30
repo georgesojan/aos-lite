@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
@@ -423,10 +422,9 @@ Item {
         snapMode: ListView.SnapOneItem
         highlightRangeMode: ListView.StrictlyEnforceRange
         boundsBehavior: Flickable.StopAtBounds
-        highlightMoveDuration: 250
-        // Every page kept built, so a swipe follows the finger from its
-        // first frame: built as they came into view, the next page's icons
-        // (images, shadowed labels) were made at the start of each swipe.
+        highlightMoveDuration: 180
+        // Keep pages built for smooth first-frame swipes (labels now use
+        // zero-FBO 1px offset shadows instead of MultiEffect blur layers).
         cacheBuffer: Math.max(0, width * (pageCount - 1))
         clip: true
         // An int property, so a recount that comes to the same number is no
@@ -720,7 +718,23 @@ Item {
       Behavior on scale { NumberAnimation { duration: Style.duration(90) } }
     }
 
+    // Zero-FBO 1px drop shadow (replaces per-label MultiEffect blur FBOs).
     Text {
+      visible: cell.showLabel
+      x: labelText.x
+      y: labelText.y + 1
+      width: labelText.width
+      text: labelText.text
+      textFormat: Text.PlainText
+      color: root.lightTheme ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(0, 0, 0, 0.65)
+      font: labelText.font
+      horizontalAlignment: Text.AlignHCenter
+      elide: Text.ElideRight
+      maximumLineCount: 1
+    }
+
+    Text {
+      id: labelText
       visible: cell.showLabel
       anchors.top: icon.bottom
       anchors.topMargin: Style.space(10)
@@ -728,23 +742,12 @@ Item {
       width: parent.width - 6
       text: cell.entry && root.appLibrary ? root.appLibrary.entryName(cell.entry) : (cell.entry ? String(cell.entry.name || "") : "")
       textFormat: Text.PlainText
-      // White and a soft dark shadow, so a label reads on any wallpaper
-      // without a panel behind the icons; on a light theme (its wallpapers
-      // are light) the theme's own text colour and a light shadow instead.
-      // The software renderer cannot draw the shadow; a label there stays
-      // plain.
+      // White with a crisp 1px dark shadow (no offscreen MultiEffect FBOs), or
+      // theme text with a light shadow on light wallpapers.
       color: root.lightTheme ? Commons.Color.foreground : "white"
       font.family: Style.font.menuFamily
       font.weight: Font.Medium
       font.pixelSize: Math.max(12, Style.font.body)
-      layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
-      layer.effect: MultiEffect {
-        shadowEnabled: true
-        shadowColor: root.lightTheme ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(0, 0, 0, 0.6)
-        shadowVerticalOffset: 1
-        shadowHorizontalOffset: 0
-        shadowBlur: 0.25
-      }
       horizontalAlignment: Text.AlignHCenter
       elide: Text.ElideRight
       maximumLineCount: 1
